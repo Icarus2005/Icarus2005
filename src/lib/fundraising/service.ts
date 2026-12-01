@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import type { EmailProvider } from "@/lib/email/provider";
 import { isValidEmail } from "@/lib/email/sendApprovedEmail";
+import { BATCH_LIMIT, dubaiDayStart, eligibleBatchDraft } from "./batch";
 import { actualDate, choice, followupDate, money, parseDrafts, parseImport, PRIORITIES, requiredText, ROUND_KEY, ROUND_KEYS, fundraisingRound, RoundKey, SEND_KINDS, SendKind, STATUSES } from "./rules";
 
 type Tx = Prisma.TransactionClient;
@@ -139,7 +140,10 @@ export async function sendFundraisingEmail(id: string, input: Record<string, unk
   if (!isValidEmail(to)) throw new FundraisingError("A valid recipient email is required.");
   const payload = { subject, body, kind, to };
   const hash = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+  const batch = input.batch === true;
   const claim = await prisma.$transaction(async tx => {
+    // Serialize the daily batch budget across both ventures, without holding a lock during provider I/O.
+    if (batch) await tx.$queryRaw`SELECT 1::integer AS locked FROM pg_advisory_xact_lock(931024771::bigint)`;
     const p = await locked(tx, id);
     const prior = await tx.fundraisingDispatch.findUnique({ where: { id: key } });
     if (prior) {
@@ -181,6 +185,27 @@ export async function sendFundraisingEmail(id: string, input: Record<string, unk
       "This investor has recorded or pending outreach for the other venture. Review that conversation before any new email. Use the existing thread and record the actual event manually.",
       409,
     );
+    if (batch) {
+      if (input.expectedUpdatedAt !== p.updatedAt.toISOString() || input.expectedRound !== p.roundKey)
+        throw new FundraisingError("The route changed since review. Refresh and review the batch again.", 409);
+      if (p.lastReplyAt) throw new FundraisingError("A reply is recorded. Review the existing conversation.", 409);
+      const draft = eligibleBatchDraft({
+        id: p.id, name: p.name, roundKey: p.roundKey as RoundKey, updatedAt: p.updatedAt.toISOString(),
+        status: p.status, priority: p.priority, sourceStatus: p.sourceStatus,
+        firstSentAt: p.firstSentAt?.toISOString() ?? null, contact: p.contact,
+        drafts: parseDrafts(p.drafts), dispatches: [],
+      }, []);
+      if (!draft || draft.subject.trim() !== subject || draft.body.trim() !== body)
+        throw new FundraisingError("Only an unchanged saved, eligible email draft may be batch sent.", 409);
+      const duplicate = await tx.fundraisingProspect.findFirst({
+        where: { id: { not: id }, OR: [{ firstSentAt: { not: null } }, { lastReplyAt: { not: null } }, { status: { in: ["SUBMITTED_PREVIOUSLY", "CONTACTED", "REPLIED", "MEETING", "DILIGENCE", "COMMITTED", "REJECTED", "PAUSED", "HOLD"] } }, { dispatches: { some: { state: { in: ["SENDING", "UNCERTAIN", "SENT"] } } } }],
+          contact: { is: { OR: [{ email: { equals: to, mode: "insensitive" } }, ...(p.contact?.accountId ? [{ accountId: p.contact.accountId }] : [])] } } },
+        select: { id: true },
+      });
+      if (duplicate) throw new FundraisingError("A related investor already has outreach history or a stopped route. Review manually.", 409);
+      const used = await tx.fundraisingDispatch.count({ where: { createdAt: { gte: dubaiDayStart(new Date()) } } });
+      if (used >= BATCH_LIMIT) throw new FundraisingError("Today's five-attempt batch budget is exhausted. Review prior deliveries.", 409);
+    }
     await validateSend(tx, p, kind);
     if (await tx.fundraisingDispatch.findFirst({ where: { prospectId: id, state: { in: ["SENDING", "UNCERTAIN"] } } })) throw new FundraisingError("Another delivery is unresolved for this route.", 409);
     await tx.fundraisingDispatch.create({ data: { id: key, prospectId: id, payloadHash: hash, payload } });
