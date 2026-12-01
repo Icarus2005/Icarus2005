@@ -58,6 +58,35 @@ describe("fundraising workflow against disposable Postgres", { skip: !safeDb }, 
     await prisma.account.deleteMany({ where: { id: { in:accountIds } } });
     await prisma.$disconnect();
   });
+  test("reviewed batch checks draft freshness, same-account history and daily delivery attempt limit", async () => {
+    const draft = { id: "BATCH", subject: "Synthetic intro", body: "Synthetic introduction https://www.brandsprk.io/invest", channel: "Email", condition: "Check history" };
+    const setup = async () => {
+      const p = await make(true);
+      return prisma.fundraisingProspect.update({where:{id:p.id},data:{drafts:[draft]},include:{contact:true}});
+    };
+    const input = (p: Awaited<ReturnType<typeof setup>>, extra = {}) => send(p.contact!.email!, {
+      batch:true, expectedUpdatedAt:p.updatedAt.toISOString(), expectedRound:p.roundKey, subject:draft.subject, body:draft.body, ...extra
+    });
+    const provider = fake();
+    const first = await setup();
+    await assert.rejects(sendFundraisingEmail(first.id,input(first,{expectedUpdatedAt:"2000-01-01T00:00:00.000Z"}),provider),/changed since review/);
+    await assert.rejects(sendFundraisingEmail(first.id,input(first,{body:"Different draft"}),provider),/unchanged saved/);
+    assert.equal(provider.calls,0);
+    await sendFundraisingEmail(first.id,input(first),provider);
+    const duplicate = await setup();
+    const contact = await prisma.contact.create({data:{firstName:"Synthetic",lastName:"Colleague",email:randomUUID()+"@example.test",accountId:first.contact!.accountId}});
+    const linked = await prisma.fundraisingProspect.update({where:{id:duplicate.id},data:{contactId:contact.id},include:{contact:true}});
+    await assert.rejects(sendFundraisingEmail(linked.id,input(linked),provider),/related investor/);
+    for(let i=0;i<4;i++) {
+      const next = await setup();
+      await sendFundraisingEmail(next.id,input(next),provider);
+    }
+    const sixth = await setup();
+    await assert.rejects(sendFundraisingEmail(sixth.id,input(sixth),provider),/budget is exhausted/);
+    assert.equal(provider.calls,5);
+    assert.equal(await prisma.task.count({where:{fundraisingProspectId:first.id}}),2);
+  });
+
   test("same source key can exist independently in BrandSprk and PlacePulse", async () => {
     const r = row();
     await importProspects([r], false);
