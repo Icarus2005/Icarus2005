@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import InvestorBatchReview from "./InvestorBatchReview";
 import { Draft, ImportRow, PRIORITIES, ROUND_KEY, ROUND_KEYS, FUNDRAISING_ROUNDS, RoundKey, SEND_KINDS, STATUSES } from "@/lib/fundraising/rules";
 
 import { betaIntroduction, defaultOutreachStep, newZohoSendBlock } from "@/lib/fundraising/outreachFocus";
@@ -173,9 +174,10 @@ export default function FundraisingPage() {
       <button className="text-sm text-brand-700 underline" onClick={() => reload().catch(e => setError(e.message))}>Refresh</button>
       <p className="text-xs text-gray-600" role="status">{list.length} shown · {activeCount} active · {overdueCount} overdue</p>
     </div>
+    <InvestorBatchReview key={roundKey} routes={list} excludedEmails={crossVentureContactEmails} configured={configured} busy={busy} setBusy={setBusy} reload={reload} />
     <div className="grid items-start gap-5 xl:grid-cols-[330px_1fr]">
       <div className="space-y-2">{list.length ? list.map(p => <button key={p.id} onClick={() => setSelected(p.id)} className={`w-full rounded-lg border p-3 text-left ${((selected && list.some(route => route.id === selected)) ? selected === p.id : list[0]?.id === p.id) ? "border-brand-600 bg-brand-50" : "bg-white"}`}><p className="font-medium">{p.name}</p><p className="text-xs text-gray-600">{p.priority} · {p.routeType} · {p.status.replaceAll("_", " ")}</p><p className="mt-1 line-clamp-2 text-sm">{p.nextAction}</p>{due(p) && <p className="mt-1 text-xs font-semibold text-red-700">Overdue follow-up</p>}{openFollowups(p)[0] && <p className={`mt-1 text-xs ${due(p) ? "text-red-700" : "text-gray-500"}`}>Next follow-up: {date(openFollowups(p)[0].dueDate)}</p>}</button>) : <p className="text-sm text-gray-500">No routes in this view.</p>}</div>
-      {p ? <ProspectDetail key={`${p.id}-${p.updatedAt}`} prospect={p} configured={configured} reload={reload} onNotice={setNotice} nextInvestor={nextRoute ? () => setSelected(nextRoute.id) : undefined} briefingUrl={FUNDRAISING_ROUNDS[roundKey].briefingUrl} crossVentureContacted={!!p.contact?.email && crossVentureContactEmails.includes(p.contact.email.toLowerCase())} /> : <div className="rounded-lg border bg-white p-8 text-gray-500">Select a route to review the relationship, drafts and next action.</div>}
+      {p && !busy ? <ProspectDetail key={`${p.id}-${p.updatedAt}`} prospect={p} configured={configured} reload={reload} onNotice={setNotice} nextInvestor={nextRoute ? () => setSelected(nextRoute.id) : undefined} briefingUrl={FUNDRAISING_ROUNDS[roundKey].briefingUrl} crossVentureContacted={!!p.contact?.email && crossVentureContactEmails.includes(p.contact.email.toLowerCase())} /> : <div className="rounded-lg border bg-white p-8 text-gray-500">Select a route to review the relationship, drafts and next action.</div>}
     </div>
   </div>;
 }
