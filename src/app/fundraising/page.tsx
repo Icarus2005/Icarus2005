@@ -117,7 +117,7 @@ export default function FundraisingPage() {
   return <div className="space-y-5 p-4 md:p-8">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div><h1 className="text-2xl font-semibold">Investor fundraising</h1><p className="text-sm text-gray-600">Separate pre-seed pipelines. Beta-stage ventures; no investment results inferred.</p></div>
-      <Link className="text-sm text-brand-700 underline" href={`/tasks?product=${FUNDRAISING_ROUNDS[roundKey].product}`}>Shared CRM tasks</Link>
+      <div className="flex flex-wrap gap-3"><Link className="text-sm text-brand-700 underline" href="/automation/kernel">Kernel browser pilot</Link><Link className="text-sm text-brand-700 underline" href={`/tasks?product=${FUNDRAISING_ROUNDS[roundKey].product}`}>Shared CRM tasks</Link></div>
     </div>
     <div className="flex flex-wrap gap-2" role="group" aria-label="Choose venture fundraising round">
       {ROUND_KEYS.map(key => <button key={key} type="button" aria-pressed={roundKey === key} disabled={busy} className={`rounded-lg border px-4 py-2 text-sm font-medium ${roundKey === key ? "border-brand-700 bg-brand-700 text-white" : "bg-white text-gray-700"}`} onClick={() => {
