@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {pilotAuthorized,runKernelPilot,PILOT_ORIGIN} from "../src/lib/automation/kernelPilot";
+import {pilotAuthorized,runKernelPilot,PILOT_ORIGIN,isApplicationTarget,type ApplicationTarget} from "../src/lib/automation/kernelPilot";
 
 test("Kernel pilot refuses missing credentials and cross-origin calls",()=>{
   const header="Basic "+Buffer.from("owner:test-only").toString("base64");
@@ -48,4 +48,30 @@ test("Kernel pilot reports cleanup failure rather than claiming complete",async(
   const f=fake([create(),navigate(),new Response("PRIVATE",{status:403})]);
   const r=await runKernelPilot("test-key",f.request);
   assert.equal(r.ok,false);assert.equal(r.cleanup,"unconfirmed");assert.equal(r.steps[2].status,403);
+});
+
+test("Kernel discovery only permits catalog targets",async()=>{
+  assert.equal(isApplicationTarget("lvlup"),true);
+  assert.equal(isApplicationTarget("toString"),false);
+  assert.equal(isApplicationTarget("https://external.example"),false);
+  const f=fake([]);
+  await assert.rejects(runKernelPilot("test-key",f.request,"https://external.example" as ApplicationTarget),/Unsupported/);
+  assert.equal(f.calls.length,0);
+});
+test("Kernel discovery returns only field metadata, flags verification and deletes the session",async()=>{
+  const f=fake([create(),Response.json({success:true,result:{status:200,host:"airtable.com",verificationDetected:true,uninspectedFrames:1,fields:[{label:"Company name",kind:"text",required:true,value:"PRIVATE"},{label:"Password",kind:"password",required:true,value:"PRIVATE"}]},stdout:"PRIVATE"}),deleted()]);
+  const r=await runKernelPilot("test-key",f.request,"everywhere");
+  assert.equal(r.ok,true);
+  assert.deepEqual(r.discovery,{target:"everywhere",fields:[{label:"Company name",kind:"text",required:true}],verificationDetected:true,uninspectedFrames:1,status:200});
+  assert.equal(r.cleanup,"confirmed");
+  assert.match(JSON.stringify(f.calls[1].body),/airtable.com/);
+  assert.doesNotMatch(JSON.stringify(r),/PRIVATE/);
+});
+test("Kernel discovery rejects unexpected host and empty fields; cleanup remains mandatory",async()=>{
+  for(const view of [{status:200,host:"wrong.example",fields:[{label:"Company",kind:"text"}]},{status:200,host:"airtable.com",fields:[]}]){
+    const f=fake([create(),Response.json({success:true,result:view}),deleted()]);
+    const r=await runKernelPilot("test-key",f.request,"everywhere");
+    assert.equal(r.ok,false);assert.equal(r.cleanup,"confirmed");
+    assert.equal(f.calls.length,3);
+  }
 });
