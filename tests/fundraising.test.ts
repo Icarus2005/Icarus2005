@@ -5,6 +5,7 @@ import { prisma } from "../src/lib/prisma";
 import { actualDate, followupDate, money, parseImport, parseRoundKey, fundraisingRound } from "../src/lib/fundraising/rules";
 import { importProspects, logEvent, reconcileDelivery, sendFundraisingEmail, updateProspect } from "../src/lib/fundraising/service";
 import type { EmailProvider } from "../src/lib/email/provider";
+import { parseIntake, stageInvestorIntake } from "../src/lib/fundraising/intake";
 
 const row = (sourceKey = randomUUID()) => ({ sourceKey, name: "Synthetic Investor", routeType: "Direct fund", priority: "Now", status: "NOT_STARTED", sourceStatus: "Not started", nextAction: "Review fit", notes: "Synthetic test only", evidence: "Fixture", source: "Synthetic fixture", drafts: [{ id: "TEST", subject: "Introduction", body: "Synthetic fundraising draft.", channel: "Email", condition: "Review first" }] });
 test("business-day follow-ups cross weekends and the Dubai midnight boundary", () => {
@@ -85,6 +86,36 @@ describe("fundraising workflow against disposable Postgres", { skip: !safeDb }, 
     await assert.rejects(sendFundraisingEmail(sixth.id,input(sixth),provider),/budget is exhausted/);
     assert.equal(provider.calls,5);
     assert.equal(await prisma.task.count({where:{fundraisingProspectId:first.id}}),2);
+  });
+
+  test("reviewed intake prepares new or existing route without sending and blocks stale review or history", async () => {
+    const firm = "Synthetic intake "+randomUUID();
+    const row = {firm,country:"AE",email:randomUUID()+"@example.test",source:"https://example.test/contact",subject:"Synthetic outreach",body:"Synthetic only https://www.brandsprk.io/invest",condition:"Review history first"};
+    const round = "brandsprk-preseed-2026";
+    assert.throws(()=>parseIntake([row,row],round),/Duplicate/);
+    assert.throws(()=>parseIntake([{...row,source:"http://example.test"}],round),/HTTPS/);
+    assert.throws(()=>parseIntake([row],"placepulse-preseed-2026"),/briefing link/);
+    const preview = await stageInvestorIntake([row],round);
+    assert.equal(preview.rows[0].operation,"CREATE");
+    assert.equal(await prisma.account.count({where:{name:firm}}),0);
+    await assert.rejects(stageInvestorIntake([{...row,subject:"Changed"}],round,preview.token),/changed since preview/);
+    await stageInvestorIntake([row],round,preview.token);
+    const route=await prisma.fundraisingProspect.findFirstOrThrow({where:{name:firm,roundKey:round},include:{contact:true}});
+    ids.push(route.id); accountIds.push(route.contact!.accountId);
+    assert.equal(route.contact!.email,row.email);
+    assert.equal(route.status,"NOT_STARTED");
+    assert.equal(route.firstSentAt,null);
+    assert.equal(await prisma.fundraisingDispatch.count({where:{prospectId:route.id}}),0);
+    assert.equal(await prisma.activity.count({where:{fundraisingProspectId:route.id}}),0);
+    assert.equal(await prisma.task.count({where:{fundraisingProspectId:route.id}}),0);
+    const revised=await stageInvestorIntake([{...row,subject:"Revised subject"}],round);
+    assert.equal(revised.rows[0].operation,"PREPARE_EXISTING");
+    await stageInvestorIntake([{...row,subject:"Revised subject"}],round,revised.token);
+    assert.equal(await prisma.fundraisingProspect.count({where:{name:firm}}),1);
+    await logEvent(route.id,event());
+    const blocked=await stageInvestorIntake([row],round);
+    assert.equal(blocked.rows[0].operation,"BLOCKED");
+    await assert.rejects(stageInvestorIntake([row],round,blocked.token),/blocked rows/);
   });
 
   test("same source key can exist independently in BrandSprk and PlacePulse", async () => {
