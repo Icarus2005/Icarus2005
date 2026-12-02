@@ -21,7 +21,7 @@ export function openFixtureTicket(token:unknown,secret:string,now=Date.now(),clo
     const b=Buffer.from(token,"base64url"), decipher=createDecipheriv("aes-256-gcm",key(secret),b.subarray(0,12));
     decipher.setAuthTag(b.subarray(12,28));
     const t=JSON.parse(Buffer.concat([decipher.update(b.subarray(28)),decipher.final()]).toString("utf8"));
-    if(!t||typeof t.id!=="string"||!ID.test(t.id)||!Number.isSafeInteger(t.expiresAt)||t.expiresAt>now+TTL||t.expiresAt<now-(closing?600000:0))return null;
+    if(!t||typeof t.id!=="string"||!ID.test(t.id)||!Number.isSafeInteger(t.expiresAt)||t.expiresAt>now+TTL||t.expiresAt<=now-(closing?600000:0))return null;
     return {id:t.id,expiresAt:t.expiresAt};
   }catch{return null;}
 }
@@ -31,7 +31,7 @@ function fixtureFields(v:unknown):boolean{
   return x.venture===FIXTURE_ANSWERS.venture&&x.website===FIXTURE_ANSWERS.website&&x.revenue===""&&x.deckEmpty===true;
 }
 const readScript = 'if (await page.title() !== "ArqOne synthetic application") throw new Error("Wrong fixture"); return await page.evaluate(()=>({venture:document.querySelector("#venture").value,website:document.querySelector("#website").value,revenue:document.querySelector("#revenue").value,deckEmpty:document.querySelector("input[type=file]").files.length===0}));';
-const startScript = 'await page.setContent('+JSON.stringify(FIXTURE)+'); await page.locator("#venture").fill('+JSON.stringify(FIXTURE_ANSWERS.venture)+'); await page.locator("#website").fill('+JSON.stringify(FIXTURE_ANSWERS.website)+'); '+readScript;
+const startScript = 'await page.route("**/*", route=>route.abort()); await page.setContent('+JSON.stringify(FIXTURE)+'); await page.locator("#venture").fill('+JSON.stringify(FIXTURE_ANSWERS.venture)+'); await page.locator("#website").fill('+JSON.stringify(FIXTURE_ANSWERS.website)+'); '+readScript;
 async function call(apiKey:string,request:typeof fetch,path:string,method:string,body?:unknown){
   const r=await request(BASE+path,{method,cache:"no-store",redirect:"error",headers:{Authorization:"Bearer "+apiKey,Accept:"application/json",...(body?{"Content-Type":"application/json"}:{})},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(method==="DELETE"?5000:9000)});
   if(!r.ok&&!(method==="DELETE"&&r.status===404))throw new Error("Kernel fixture request failed");
@@ -48,20 +48,23 @@ async function inspect(apiKey:string,request:typeof fetch,id:string,script:strin
 }
 export async function startFixture(apiKey:string,secret:string,request:typeof fetch=fetch){
   let id:string|undefined;
+  const startedAt=Date.now();
   try{
     // Provider enforces unique active name. No retry after ambiguous creation.
     const response=await call(apiKey,request,"/browsers","POST",{name:NAME,headless:true,stealth:false,gpu:false,timeout_seconds:120,network:{allowed_hosts:["example.com"]}});
     const d=await response.json();
     if(typeof d.session_id!=="string"||!ID.test(d.session_id))throw new Error("Invalid session");
-    id=d.session_id;
-    await inspect(apiKey,request,id,startScript);
-    const expiresAt=Date.now()+TTL;
-    return {ok:true,token:sealFixtureTicket({id,expiresAt},secret),expiresAt,fields:{venture:FIXTURE_ANSWERS.venture,website:FIXTURE_ANSWERS.website,revenue:"Missing required value",deck:"Not uploaded"},cleanup:"retained"};
+    const sessionId: string=d.session_id;
+    id=sessionId;
+    await inspect(apiKey,request,sessionId,startScript);
+    const expiresAt=startedAt+TTL;
+    if(expiresAt<=Date.now())throw new Error("Fixture expired during preparation");
+    return {ok:true,token:sealFixtureTicket({id:sessionId,expiresAt},secret),expiresAt,fields:{venture:FIXTURE_ANSWERS.venture,website:FIXTURE_ANSWERS.website,revenue:"Missing required value",deck:"Not uploaded"},cleanup:"retained"};
   }catch{return {ok:false,cleanup:id?await close(apiKey,request,id):"unconfirmed",error:"Synthetic preparation failed. Check Kernel before retrying."};}
 }
 export async function finishFixture(apiKey:string,secret:string,token:unknown,review:boolean,request:typeof fetch=fetch){
   const t=openFixtureTicket(token,secret,Date.now(),!review);
-  if(!t)return {ok:false,error:"Review ticket invalid or expired. Check Kernel; do not start another session until closed.",cleanup:"unconfirmed"};
+  if(!t)return {ok:false,verified:false,error:"Review ticket invalid or expired. Check Kernel; do not start another session until closed.",cleanup:"unconfirmed"};
   let verified=false;
   if(review){try{await inspect(apiKey,request,t.id,readScript);verified=true;}catch{/* Never report unverified persistence. */}}
   const cleanup=await close(apiKey,request,t.id);
@@ -74,7 +77,7 @@ type ProfileEntry={label:string;kind:string;value:string;source:string;verifiedA
 type ReviewRow={label:string;kind:string;required:boolean;status:"proposed"|"missing"|"manual";value?:string;source?:string;verifiedAt?:string};
 const normalize=(s:string)=>s.trim().replace(/\s+/g," ").toLowerCase();
 const safeKinds=new Set(["text","url","email","tel","number","textarea"]);
-const manualLabel=/\b(consent|agree|privacy|terms|certif|signature|authorize|password|otp|captcha|verification|upload|attachment|deck)\b/i;
+const manualLabel=/\b(consent|agree(?:ment)?|privacy|terms|certif\w*|signature|authoriz\w*|authoris\w*|password|otp|captcha|verification|upload|attachment|deck|attest\w*|acknowledg\w*)\b/i;
 function validValue(kind:string,value:string){
   if(!value.trim()||value.length>3000)return false;
   if(kind==="url"){try{const u=new URL(value);return u.protocol==="https:"&&!u.username&&!u.password;}catch{return false;}}
