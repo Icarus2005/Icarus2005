@@ -7,15 +7,27 @@ export default function KernelPilotPage(){
   const [result,setResult]=useState<KernelPilotResult|null>(null);
   const [error,setError]=useState("");
   const [approved,setApproved]=useState(false);
+  const [fixture,setFixture]=useState<{ok?:boolean;token?:string;expiresAt?:number;verified?:boolean;cleanup?:string;error?:string;fields?:Record<string,string>}|null>(null);
+  const [answerReview,setAnswerReview]=useState<{label:string;kind:string;required:boolean;status:string}[]>([]);
   const active=useRef(false);
+  async function fixtureAction(action:"START_FIXTURE"|"REVIEW_FIXTURE"|"CLOSE_FIXTURE"){
+    if(active.current||(action==="START_FIXTURE"&&!approved))return;
+    active.current=true;setBusy(true);setApproved(false);setError("");
+    try{
+      const res=await fetch("/api/automation/kernel/pilot",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify(action==="START_FIXTURE"?{action}:{action,token:fixture?.token})});
+      const data=await res.json();
+      setFixture((previous)=>({...data,...(!data.ok&&previous?.token?{token:previous.token,expiresAt:previous.expiresAt}:{})}));
+    }catch{setError("Fixture connection interrupted. Check Kernel before retrying.");}
+    finally{active.current=false;setBusy(false);}
+  }
   const [target,setTarget]=useState<"pilot"|ApplicationTarget>("pilot");
   async function run(){
     if(active.current||!approved)return;
-    active.current=true;setBusy(true);setApproved(false);setError("");setResult(null);
+    active.current=true;setBusy(true);setApproved(false);setError("");setResult(null);setAnswerReview([]);
     try {
       const response=await fetch("/api/automation/kernel/pilot",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(target==="pilot"?{action:"RUN_PILOT"}:{action:"DISCOVER_FORM",target}),cache:"no-store"});
       const data=await response.json();
-      if(Array.isArray(data.steps))setResult(data);
+      if(Array.isArray(data.steps)){setResult(data);setAnswerReview(Array.isArray(data.answerReview)?data.answerReview:[]);}
       else setError(data.error||"Unexpected response. Review Kernel sessions before retrying.");
     }catch{setError("Connection interrupted. Check Kernel sessions before retrying.");}
     finally{active.current=false;setBusy(false);}
@@ -31,12 +43,25 @@ export default function KernelPilotPage(){
       <button disabled={busy||!approved} onClick={()=>void run()} className="rounded bg-brand-700 px-4 py-2 text-sm text-white disabled:opacity-40">{busy?"Running test…":target==="pilot"?"Run connection test":"Inspect application form"}</button>
       <p className="text-xs text-gray-500">Production only. No automatic retries. Keep the page open until the result is displayed.</p>
     </section>
+    <section className="rounded-lg border bg-white p-4 space-y-3">
+      <h2 className="font-semibold">Application Agent: retained synthetic draft</h2>
+      <p className="text-sm">Prepare a fixed local test form, then verify it in a second request and close its browser. No investor site, real data, upload or submission. The browser has a two-minute inactivity limit; the review ticket expires after two minutes.</p>
+      <button disabled={busy||!approved||!!fixture?.token} onClick={()=>void fixtureAction("START_FIXTURE")} className="rounded bg-brand-700 px-4 py-2 text-white disabled:opacity-40">Prepare synthetic draft</button>
+      {fixture&&<div className="space-y-2 text-sm">
+        {fixture.fields&&<dl>{Object.entries(fixture.fields).map(([k,v])=><div key={k}><dt className="font-medium">{k}</dt><dd>{v}</dd></div>)}</dl>}
+        {fixture.expiresAt&&<p>Review before {new Date(fixture.expiresAt).toLocaleTimeString()}.</p>}
+        {fixture.token&&<div className="flex gap-2"><button disabled={busy} onClick={()=>void fixtureAction("REVIEW_FIXTURE")} className="border rounded p-2">Verify retained draft and close</button><button disabled={busy} onClick={()=>void fixtureAction("CLOSE_FIXTURE")} className="border rounded p-2">Discard and close</button></div>}
+        {fixture.verified&&<p>Readback verified in the same browser session.</p>}
+        <p>Cleanup: {fixture.cleanup||"unknown"}</p>{fixture.error&&<p role="alert">{fixture.error}</p>}
+      </div>}
+    </section>
     {error&&<p role="alert" className="rounded border p-3 text-red-700">{error}</p>}
     {result&&<section aria-live="polite" className="rounded-lg border bg-white p-4 space-y-2">
       <h2 className="font-semibold">{result.ok?(result.discovery?"Application fields discovered":"Connection verified"):"Task not fully verified"}</h2>
       {result.steps.map(s=><div key={s.stage} className="border-t pt-2 text-sm"><strong>{s.stage}: {s.ok?"Passed":"Failed"}</strong> · {s.ms} ms {s.status?"· HTTP "+s.status:""}{s.detail&&<p>{s.detail}</p>}</div>)}
       <p className="text-sm">Cleanup: {result.cleanup} · Total: {result.totalMs} ms</p>
       {result.discovery&&<div className="space-y-2 text-sm"><h3 className="font-medium">Discovered fields ({result.discovery.fields.length})</h3><p>{result.discovery.verificationDetected?"Possible verification or login detected. Stop for human review.":"No verification detected in inspected content; this is not proof none exists."} Uninspected frames: {result.discovery.uninspectedFrames}.</p><p>Current visible fields only. Multi-step or embedded forms may need further inspection.</p><ul className="list-disc pl-5">{result.discovery.fields.map((field,i)=><li key={i}>{field.label} · {field.kind}{field.required?" · required":""}</li>)}</ul></div>}
+      {!!answerReview.length&&<div className="border-t pt-3 text-sm"><h3 className="font-medium">Everywhere Ventures / PlacePulse answer review</h3><p>No private answer profile is connected. Unknown values remain exceptions; no fields are filled or sent.</p><ul className="list-disc pl-5">{answerReview.map((r,i)=><li key={i}>{r.label}: {r.status==="manual"?"Manual review":"Missing verified answer"}{r.required?" (required)":""}</li>)}</ul></div>}
       {result.title&&<p className="text-sm">Verified page: {result.title}</p>}
       <p className="text-xs text-gray-500">Checked: {result.checkedAt}</p>
       {result.cleanup==="unconfirmed"&&<p className="text-sm text-red-700">Check the Kernel dashboard for any remaining pilot session before rerunning.</p>}
