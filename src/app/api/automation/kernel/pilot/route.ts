@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { pilotAuthorized, runKernelPilot, isApplicationTarget, type ApplicationTarget } from "@/lib/automation/kernelPilot";
+import { pilotAuthorized, applicationOwnerAuthorized, runKernelPilot, isApplicationTarget, type ApplicationTarget } from "@/lib/automation/kernelPilot";
 
 import { startFixture, finishFixture, planPlacePulse } from "@/lib/automation/applicationFixture";
 
@@ -15,6 +15,9 @@ export async function POST(req: NextRequest) {
     return json({error:"Authorized production CRM session required."},403);
   if (req.headers.get("sec-fetch-site") && req.headers.get("sec-fetch-site") !== "same-origin")
     return json({error:"Same-origin request required."},403);
+  // A shared CRM login alone must never authorize a metered browser action.
+  if (!applicationOwnerAuthorized(req.headers.get("x-application-owner-token"), process.env.CRM_APPLICATION_OWNER_TOKEN, process.env.CRM_ACCESS_PASSWORD))
+    return json({error:"Separate Application Agent owner authorization required."},403);
   const key = process.env.KERNEL_API_KEY?.trim();
   if (!key) return json({error:"KERNEL_API_KEY is not available in the function runtime."},503);
   try {
@@ -23,7 +26,8 @@ export async function POST(req: NextRequest) {
     if(input.length>800) return json({error:"Invalid pilot request."},400);
     let payload: Record<string,unknown>;
     try {payload=JSON.parse(input);} catch {return json({error:"Invalid pilot request."},400);}
-    if(!payload || typeof payload!=="object" || Array.isArray(payload)) return json({error:"Invalid pilot request."},400);
+    if(!payload || typeof payload!=="object" || Array.isArray(payload) || payload.approved!==true) return json({error:"Explicit approval is required for each browser action."},400);
+    delete payload.approved;
     if (payload.action==="START_FIXTURE" || payload.action==="REVIEW_FIXTURE" || payload.action==="CLOSE_FIXTURE") {
       const start=payload.action==="START_FIXTURE";
       if(Object.keys(payload).length!==(start?1:2)||(!start&&typeof payload.token!=="string"))return json({error:"Invalid fixture request."},400);

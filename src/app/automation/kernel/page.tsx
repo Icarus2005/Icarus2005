@@ -7,14 +7,16 @@ export default function KernelPilotPage(){
   const [result,setResult]=useState<KernelPilotResult|null>(null);
   const [error,setError]=useState("");
   const [approved,setApproved]=useState(false);
+  // In-memory only: never persist the independent owner credential or include it in a URL.
+  const [ownerToken,setOwnerToken]=useState("");
   const [fixture,setFixture]=useState<{ok?:boolean;token?:string;expiresAt?:number;verified?:boolean;cleanup?:string;error?:string;fields?:Record<string,string>}|null>(null);
   const [answerReview,setAnswerReview]=useState<{label:string;kind:string;required:boolean;status:string}[]>([]);
   const active=useRef(false);
   async function fixtureAction(action:"START_FIXTURE"|"REVIEW_FIXTURE"|"CLOSE_FIXTURE"){
-    if(active.current||(action==="START_FIXTURE"&&!approved))return;
+    if(active.current||!ownerToken||(action==="START_FIXTURE"&&!approved))return;
     active.current=true;setBusy(true);setApproved(false);setError("");
     try{
-      const res=await fetch("/api/automation/kernel/pilot",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify(action==="START_FIXTURE"?{action}:{action,token:fixture?.token})});
+      const res=await fetch("/api/automation/kernel/pilot",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","x-application-owner-token":ownerToken},body:JSON.stringify(action==="START_FIXTURE"?{action,approved:true}:{action,approved:true,token:fixture?.token})});
       const data=await res.json();
       setFixture((previous)=>({...data,...(!data.ok&&previous?.token?{token:previous.token,expiresAt:previous.expiresAt}:{})}));
     }catch{setError("Fixture connection interrupted. Check Kernel before retrying.");}
@@ -22,10 +24,10 @@ export default function KernelPilotPage(){
   }
   const [target,setTarget]=useState<"pilot"|ApplicationTarget>("pilot");
   async function run(){
-    if(active.current||!approved)return;
+    if(active.current||!approved||!ownerToken)return;
     active.current=true;setBusy(true);setApproved(false);setError("");setResult(null);setAnswerReview([]);
     try {
-      const response=await fetch("/api/automation/kernel/pilot",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(target==="pilot"?{action:"RUN_PILOT"}:{action:"DISCOVER_FORM",target}),cache:"no-store"});
+      const response=await fetch("/api/automation/kernel/pilot",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","x-application-owner-token":ownerToken},body:JSON.stringify(target==="pilot"?{action:"RUN_PILOT",approved:true}:{action:"DISCOVER_FORM",target,approved:true}),cache:"no-store"});
       const data=await response.json();
       if(Array.isArray(data.steps)){setResult(data);setAnswerReview(Array.isArray(data.answerReview)?data.answerReview:[]);}
       else setError(data.error||"Unexpected response. Review Kernel sessions before retrying.");
@@ -36,21 +38,26 @@ export default function KernelPilotPage(){
     <Link href="/fundraising" className="underline text-sm">Back to Funding</Link>
     <h1 className="text-2xl font-semibold">Kernel browser connection pilot</h1>
     <p className="text-sm text-gray-600">A single, headless browser opens the public example.com test page, verifies the response and is terminated. No credentials, persistent profiles, submissions, purchases or client information are used. The browser has a 60-second inactivity timeout.</p>
+    <section className="rounded-lg border bg-white p-4 space-y-2">
+      <label className="block text-sm">Application Agent owner credential<input className="block w-full rounded border p-2" type="password" autoComplete="off" spellCheck={false} value={ownerToken} onChange={e=>{setOwnerToken(e.target.value);setApproved(false);}} disabled={busy} /></label>
+      <p className="text-xs text-gray-500">Separate from the CRM login. Kept only in this open page. All browser tasks fail closed if the deployment has no independent owner credential configured.</p>
+      <button type="button" disabled={busy||!ownerToken} onClick={()=>{setOwnerToken("");setApproved(false);}} className="rounded border px-3 py-1 text-sm">Clear credential</button>
+    </section>
     <section className="rounded-lg border bg-white p-4 space-y-3">
       <label className="block text-sm">Select test or application form<select className="ml-2 rounded border p-2" disabled={busy} value={target} onChange={e=>{setTarget(e.target.value as "pilot"|ApplicationTarget);setApproved(false);setResult(null);setError("");}}><option value="pilot">Connection lifecycle test</option><option value="everywhere">Everywhere Ventures</option><option value="lvlup">LvlUp Ventures</option><option value="plusvc">Plus VC</option><option value="wamda">Wamda</option></select></label>
       <p className="text-sm text-gray-600">Application discovery reads visible field labels only. It never fills fields, signs in, uploads files or submits forms.</p>
       <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={approved} disabled={busy} onChange={e=>setApproved(e.target.checked)}/>I approve one metered browser run for the selected task.</label>
-      <button disabled={busy||!approved} onClick={()=>void run()} className="rounded bg-brand-700 px-4 py-2 text-sm text-white disabled:opacity-40">{busy?"Running test…":target==="pilot"?"Run connection test":"Inspect application form"}</button>
+      <button disabled={busy||!approved||!ownerToken} onClick={()=>void run()} className="rounded bg-brand-700 px-4 py-2 text-sm text-white disabled:opacity-40">{busy?"Running test…":target==="pilot"?"Run connection test":"Inspect application form"}</button>
       <p className="text-xs text-gray-500">Production only. No automatic retries. Keep the page open until the result is displayed.</p>
     </section>
     <section className="rounded-lg border bg-white p-4 space-y-3">
       <h2 className="font-semibold">Application Agent: retained synthetic draft</h2>
       <p className="text-sm">Prepare a fixed local test form, then verify it in a second request and close its browser. No investor site, real data, upload or submission. The browser has a two-minute inactivity limit; the review ticket expires after two minutes.</p>
-      <button disabled={busy||!approved||!!fixture?.token} onClick={()=>void fixtureAction("START_FIXTURE")} className="rounded bg-brand-700 px-4 py-2 text-white disabled:opacity-40">Prepare synthetic draft</button>
+      <button disabled={busy||!approved||!ownerToken||!!fixture?.token} onClick={()=>void fixtureAction("START_FIXTURE")} className="rounded bg-brand-700 px-4 py-2 text-white disabled:opacity-40">Prepare synthetic draft</button>
       {fixture&&<div className="space-y-2 text-sm">
         {fixture.fields&&<dl>{Object.entries(fixture.fields).map(([k,v])=><div key={k}><dt className="font-medium">{k}</dt><dd>{v}</dd></div>)}</dl>}
         {fixture.expiresAt&&<p>Review before {new Date(fixture.expiresAt).toLocaleTimeString()}.</p>}
-        {fixture.token&&<div className="flex gap-2"><button disabled={busy} onClick={()=>void fixtureAction("REVIEW_FIXTURE")} className="border rounded p-2">Verify retained draft and close</button><button disabled={busy} onClick={()=>void fixtureAction("CLOSE_FIXTURE")} className="border rounded p-2">Discard and close</button></div>}
+        {fixture.token&&<div className="flex gap-2"><button disabled={busy||!ownerToken} onClick={()=>void fixtureAction("REVIEW_FIXTURE")} className="border rounded p-2">Verify retained draft and close</button><button disabled={busy||!ownerToken} onClick={()=>void fixtureAction("CLOSE_FIXTURE")} className="border rounded p-2">Discard and close</button></div>}
         {fixture.verified&&<p>Readback verified in the same browser session.</p>}
         <p>Cleanup: {fixture.cleanup||"unknown"}</p>{fixture.error&&<p role="alert">{fixture.error}</p>}
       </div>}

@@ -28,6 +28,15 @@ export function pilotAuthorized(header: string | null, origin: string | null, pa
   return timingSafeEqual(digest(decoded.slice(colon + 1)), digest(password));
 }
 
+/** Independent, high-entropy owner credential; never reuse the shared CRM password.
+ * Transitional gate for metered browser actions, not a replacement for per-user auth.
+ */
+export function applicationOwnerAuthorized(header: string | null, token: string | undefined, sharedPassword: string | undefined) {
+  if (!token || !sharedPassword || token === sharedPassword || !/^[A-Za-z0-9_-]{32,128}$/.test(token) || !header || !/^[A-Za-z0-9_-]{32,128}$/.test(header)) return false;
+  const digest = (s: string) => createHash("sha256").update(s).digest();
+  return timingSafeEqual(digest(header), digest(token));
+}
+
 class KernelRequestError extends Error {
   constructor(public status?: number) { super("Kernel request failed"); }
 }
@@ -77,8 +86,8 @@ export async function runKernelPilot(apiKey: string, request: typeof fetch = fet
         if (!permitted(page.url())) return {blocked:true,status:response?.status()};
         // Bounded DOM-only read. No filling, clicking, credentials, input values or submission.
         await page.waitForTimeout(500);
-        const fields=[]; let verificationDetected=false; let uninspectedFrames=0;
-        for (const frame of page.frames().slice(0,8)) {
+        const fields=[]; let verificationDetected=false; const frames=page.frames(); let uninspectedFrames=Math.max(0,frames.length-8);
+        for (const frame of frames.slice(0,8)) {
           if (!permitted(frame.url())) {uninspectedFrames++;continue;}
           const view=await frame.evaluate(()=>{
             const clean=(s)=>String(s||"").replace(/\\s+/g," ").trim().slice(0,160);
@@ -99,14 +108,14 @@ export async function runKernelPilot(apiKey: string, request: typeof fetch = fet
       if (data.success !== true) throw new Error("Unexpected navigation result");
       if (target && config) {
         const view=data.result;
-        if (!view || !config.hosts.some(host=>host===view.host) || view.status!==200 || !Array.isArray(view.fields) || view.fields.length>80) throw new Error("Application discovery not verified");
+        if (!view || !config.hosts.some(host=>host===view.host) || view.status!==200 || typeof view.verificationDetected!=="boolean" || !Number.isSafeInteger(view.uninspectedFrames) || view.uninspectedFrames<0 || !Array.isArray(view.fields) || view.fields.length>80) throw new Error("Application discovery not verified");
         const fields:FormField[]=view.fields.flatMap((f:unknown)=>{
           if (!f || typeof f!=="object") return [];
           const row=f as Record<string,unknown>;
           if(typeof row.label!=="string"||!row.label.trim()||typeof row.kind!=="string"||row.kind==="password"||row.kind==="hidden")return [];
           return [{label:row.label.slice(0,160),kind:row.kind.slice(0,30),required:row.required===true}];
         });
-        discovery={target,fields,verificationDetected:view.verificationDetected===true,uninspectedFrames:typeof view.uninspectedFrames==="number"?Math.max(0,Math.min(8,view.uninspectedFrames)):0,status:200};
+        discovery={target,fields,verificationDetected:view.verificationDetected===true,uninspectedFrames:view.uninspectedFrames,status:200};
         if (!fields.length) throw new Error("No form fields verified");
       } else {
         if (data.result?.title !== "Example Domain" || data.result?.url !== TEST_URL || data.result?.status !== 200) throw new Error("Unexpected navigation result");

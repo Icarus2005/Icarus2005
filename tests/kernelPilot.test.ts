@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {pilotAuthorized,runKernelPilot,PILOT_ORIGIN,isApplicationTarget,type ApplicationTarget} from "../src/lib/automation/kernelPilot";
+import {pilotAuthorized,applicationOwnerAuthorized,runKernelPilot,PILOT_ORIGIN,isApplicationTarget,type ApplicationTarget} from "../src/lib/automation/kernelPilot";
 
 test("Kernel pilot refuses missing credentials and cross-origin calls",()=>{
   const header="Basic "+Buffer.from("owner:test-only").toString("base64");
@@ -9,6 +9,17 @@ test("Kernel pilot refuses missing credentials and cross-origin calls",()=>{
   assert.equal(pilotAuthorized(header,"https://other.example","test-only"),false);
   assert.equal(pilotAuthorized(null,PILOT_ORIGIN,"test-only"),false);
   assert.equal(pilotAuthorized(header,PILOT_ORIGIN,"wrong"),false);
+});
+test("Application Agent requires a separate configured owner credential",()=>{
+  const token="synthetic_owner_credential_0123456789";
+  assert.equal(applicationOwnerAuthorized(token,token,"shared-test-password"),true);
+  assert.equal(applicationOwnerAuthorized(null,token,"shared-test-password"),false);
+  assert.equal(applicationOwnerAuthorized("shared-test-password",token,"shared-test-password"),false);
+  assert.equal(applicationOwnerAuthorized(token,undefined,"shared-test-password"),false);
+  assert.equal(applicationOwnerAuthorized(token,token,undefined),false);
+  assert.equal(applicationOwnerAuthorized(token,token,token),false);
+  assert.equal(applicationOwnerAuthorized("short","short","shared-test-password"),false);
+  assert.equal(applicationOwnerAuthorized(token+"!",token,"shared-test-password"),false);
 });
 function fake(responses:Response[]){
   const calls:{url:string;method:string;body:unknown;auth:string|null}[]=[];
@@ -73,5 +84,15 @@ test("Kernel discovery rejects unexpected host and empty fields; cleanup remains
     const r=await runKernelPilot("test-key",f.request,"everywhere");
     assert.equal(r.ok,false);assert.equal(r.cleanup,"confirmed");
     assert.equal(f.calls.length,3);
+  }
+});
+
+test("Kernel discovery refuses missing or invalid verification and frame metadata",async()=>{
+  const fields=[{label:"Company",kind:"text",required:true}];
+  for (const extra of [{uninspectedFrames:0},{verificationDetected:false},{verificationDetected:false,uninspectedFrames:-1},{verificationDetected:false,uninspectedFrames:0.5}]){
+    const f=fake([create(),Response.json({success:true,result:{status:200,host:"airtable.com",fields,...extra}}),deleted()]);
+    const r=await runKernelPilot("test-key",f.request,"everywhere");
+    assert.equal(r.ok,false);
+    assert.equal(r.cleanup,"confirmed");
   }
 });
