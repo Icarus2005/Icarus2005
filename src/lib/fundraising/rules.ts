@@ -1,12 +1,12 @@
 export const ROUND_KEY = "brandsprk-preseed-2026";
-export const TARGET_USD = 300_000;
+export const TARGET_USD = 750_000;
 export const ROUND_KEYS = ["brandsprk-preseed-2026", "placepulse-preseed-2026"] as const;
 export type RoundKey = typeof ROUND_KEYS[number];
 export const FUNDRAISING_ROUNDS: Record<RoundKey, { label: string; product: "BRANDSPRK" | "PLACEPULSE"; targetUsd: number; briefingUrl: string; description: string }> = {
   "brandsprk-preseed-2026": {
     label: "BrandSprk", product: "BRANDSPRK", targetUsd: TARGET_USD,
     briefingUrl: "https://www.brandsprk.io/invest",
-    description: "AI-powered brand and creative decision platform",
+    description: "Agentic marketing intelligence platform orchestrated by Julian OS",
   },
   "placepulse-preseed-2026": {
     label: "PlacePulse", product: "PLACEPULSE", targetUsd: 1_500_000,
