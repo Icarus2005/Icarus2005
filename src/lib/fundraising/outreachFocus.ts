@@ -45,7 +45,7 @@ export function betaIntroduction(roundKey: RoundKey) {
   const round = FUNDRAISING_ROUNDS[roundKey];
   const amount = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(round.targetUsd);
   const description = roundKey === "brandsprk-preseed-2026"
-    ? "an AI-powered brand and creative decision platform for SMEs, boutique agencies and brands"
+    ? "an agentic marketing intelligence platform delivering coordinated brand strategy, creative and campaign preparation through Julian OS"
     : "an AI-powered location decision intelligence platform that brings together evidence from multiple sources";
   return {
     subject: `${round.label} | Pre-seed investment introduction`,
