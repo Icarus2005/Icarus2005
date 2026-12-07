@@ -24,7 +24,7 @@ test("imports cannot invent sends, investments, or duplicate source rows", () =>
 });
 
 test("the two venture rounds have independent targets, products and briefing links", () => {
-  assert.equal(fundraisingRound("brandsprk-preseed-2026").targetUsd, 300000);
+  assert.equal(fundraisingRound("brandsprk-preseed-2026").targetUsd, 750000);
   assert.equal(fundraisingRound("placepulse-preseed-2026").targetUsd, 1500000);
   assert.equal(fundraisingRound("placepulse-preseed-2026").product, "PLACEPULSE");
   assert.equal(fundraisingRound("brandsprk-preseed-2026").briefingUrl, "https://www.brandsprk.io/invest");
