@@ -632,3 +632,13 @@ model ApplicationReview {
 
   @@index([target, venture, reviewedAt])
 }
+
+// Immutable encrypted outbound object; no public link or storage URL.
+model PrivateInvestorDeck {
+  id String @id
+  version String
+  sha256 String
+  bytes Int
+  ciphertext String
+  createdAt DateTime @default(now())
+}
