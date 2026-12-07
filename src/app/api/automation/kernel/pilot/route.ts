@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { boundedBody } from "@/lib/automation/privateDeck";
 import { pilotAuthorized, applicationOwnerAuthorized, runKernelPilot, isApplicationTarget, type ApplicationTarget } from "@/lib/automation/kernelPilot";
 
 import { startFixture, finishFixture, planPlacePulse, sealDiscoveryReview, openDiscoveryReview } from "@/lib/automation/applicationFixture";
@@ -22,9 +23,14 @@ export async function POST(req: NextRequest) {
     return json({error:"Separate Application Agent owner authorization required."},403);
   const ownerSecret = process.env.CRM_APPLICATION_OWNER_TOKEN!;
   try {
-    const input = await req.text();
+    // Bound raw bytes before buffering/decoding, including chunked requests.
+    if(req.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json")
+      return json({error:"JSON request required."},415);
+    const bytes=await boundedBody(req.body,80_000);
+    if(!bytes)return json({error:"Invalid or oversized pilot request."},413);
+    let input:string;
+    try{input=new TextDecoder("utf-8",{fatal:true}).decode(bytes);}catch{return json({error:"Invalid UTF-8 request."},400);}
     let target: ApplicationTarget | undefined;
-    if(input.length>80_000) return json({error:"Invalid pilot request."},400);
     let payload: Record<string,unknown>;
     try {payload=JSON.parse(input);} catch {return json({error:"Invalid pilot request."},400);}
     if(!payload || typeof payload!=="object" || Array.isArray(payload) || payload.approved!==true) return json({error:"Explicit approval is required for each browser action."},400);
@@ -76,7 +82,7 @@ export async function POST(req: NextRequest) {
       }catch{return json({error:"Provide an explicit PlacePulse / Everywhere profile with at most 80 entries."},400);}
       return json({answerReview:planPlacePulse(discovery,payload.profile),reviewOnly:true});
     }
-    if(input.length>800) return json({error:"Invalid pilot request."},400);
+    if(bytes.length>800) return json({error:"Invalid pilot request."},400);
     const key = process.env.KERNEL_API_KEY?.trim();
     if (!key) return json({error:"KERNEL_API_KEY is not available in the function runtime."},503);
     if (payload.action==="START_FIXTURE" || payload.action==="REVIEW_FIXTURE" || payload.action==="CLOSE_FIXTURE") {
