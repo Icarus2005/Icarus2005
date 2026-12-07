@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { FormDiscovery, FormField } from "./kernelPilot";
 
 // Fixed, isolated fixture. No external network, customer data, credentials or submit action.
@@ -107,4 +107,33 @@ export function planPlacePulse(discovery:FormDiscovery,raw:string|undefined,now=
     const e=match[0];
     return {...row,status:"proposed",value:e.value,source:e.source,verifiedAt:e.verifiedAt};
   });
+}
+
+
+// Signed, short-lived discovery receipt. It contains public field metadata only;
+// it does not preserve a paid browser or authorize any form mutation.
+const REVIEW_TTL = 15 * 60_000;
+const REVIEW_MAX = 48_000;
+function reviewSignature(encoded:string,ownerSecret:string) {
+  return createHmac("sha256",ownerSecret).update("arqone-discovery-review-v1\0"+encoded).digest();
+}
+export function sealDiscoveryReview(discovery:FormDiscovery,ownerSecret:string,now=Date.now()) {
+  if (!ownerSecret || discovery.target!=="everywhere" || discovery.status!==200) throw new Error("Unsupported review target");
+  const encoded=Buffer.from(JSON.stringify({discovery,issuedAt:now}),"utf8").toString("base64url");
+  if(encoded.length>REVIEW_MAX) throw new Error("Discovery too large");
+  return encoded+"."+reviewSignature(encoded,ownerSecret).toString("base64url");
+}
+export function openDiscoveryReview(receipt:unknown,ownerSecret:string,now=Date.now()):FormDiscovery|null {
+  if(!ownerSecret||typeof receipt!=="string"||receipt.length>REVIEW_MAX+44||!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(receipt))return null;
+  try {
+    const [encoded,signature]=receipt.split(".");
+    const actual=Buffer.from(signature,"base64url");
+    if(actual.toString("base64url")!==signature||actual.length!==32||!timingSafeEqual(actual,reviewSignature(encoded,ownerSecret)))return null;
+    const data=JSON.parse(Buffer.from(encoded,"base64url").toString("utf8"));
+    if(!Number.isSafeInteger(data?.issuedAt)||data.issuedAt>now||now-data.issuedAt>=REVIEW_TTL)return null;
+    const d=data.discovery;
+    if(d?.target!=="everywhere"||d.status!==200||typeof d.verificationDetected!=="boolean"||!Number.isSafeInteger(d.uninspectedFrames)||d.uninspectedFrames<0||!Array.isArray(d.fields)||!d.fields.length||d.fields.length>80)return null;
+    if(!d.fields.every((f:unknown)=>{if(!f||typeof f!=="object")return false;const x=f as Record<string,unknown>;return typeof x.label==="string"&&!!x.label.trim()&&x.label.length<=160&&typeof x.kind==="string"&&x.kind.length<=30&&typeof x.required==="boolean";}))return null;
+    return d as FormDiscovery;
+  }catch{return null;}
 }
