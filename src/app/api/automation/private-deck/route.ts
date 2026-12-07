@@ -1,11 +1,31 @@
 import {NextRequest,NextResponse} from "next/server";
+import {createHash,createHmac,randomBytes,timingSafeEqual} from "node:crypto";
 import {prisma} from "@/lib/prisma";
 import {pilotAuthorized,applicationOwnerAuthorized} from "@/lib/automation/kernelPilot";
-import {parseDeckApproval,sealDeck,openDeck,boundedBody,type PrivateDeck} from "@/lib/automation/privateDeck";
+import {parseDeckApproval,sealDeck,openDeck,boundedBody,type PrivateDeck,type DeckBinding} from "@/lib/automation/privateDeck";
 
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
 const json=(data:unknown,status=200)=>NextResponse.json(data,{status,headers:{"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+
+// Internal document review only: not an external attachment or submission approval.
+const REVIEW_TARGET="private-deck";
+const REVIEW_VENTURE="BRANDSPRK";
+const REVIEW_TTL=15*60_000;
+const bindingDigest=(binding:DeckBinding)=>createHash("sha256").update(JSON.stringify([binding.id,binding.version,binding.sha256,binding.bytes])).digest("hex");
+const reviewProof=(id:string,digest:string,expiresAt:number,secret:string)=>createHmac("sha256",secret).update(JSON.stringify(["arqone-private-deck-review-v1",REVIEW_TARGET,REVIEW_VENTURE,id,digest,expiresAt])).digest("hex");
+function verifiedReceipt(raw:unknown,approval:DeckBinding,secret:string,now:number){
+  if(!raw||typeof raw!=="object"||Array.isArray(raw))return null;
+  const p=raw as Record<string,unknown>;
+  if(Object.keys(p).length!==4||typeof p.id!=="string"||!/^[a-f0-9]{32}$/.test(p.id)||
+    typeof p.digest!=="string"||p.digest!==bindingDigest(approval)||typeof p.expiresAt!=="number"||
+    !Number.isSafeInteger(p.expiresAt)||p.expiresAt<=now||p.expiresAt>now+REVIEW_TTL||
+    typeof p.proof!=="string"||!/^[a-f0-9]{64}$/.test(p.proof))return null;
+  const expected=reviewProof(p.id,p.digest,p.expiresAt,secret);
+  if(!timingSafeEqual(Buffer.from(p.proof,"hex"),Buffer.from(expected,"hex")))return null;
+  return {id:p.id,digest:p.digest,expiresAt:p.expiresAt,proof:p.proof};
+}
+
 export async function POST(req:NextRequest){
   const secret=process.env.CRM_APPLICATION_OWNER_TOKEN;
   if(!pilotAuthorized(req.headers.get("authorization"),req.headers.get("origin"),process.env.CRM_ACCESS_PASSWORD)||
@@ -31,16 +51,35 @@ export async function POST(req:NextRequest){
     if(action==="REVIEW"){
       const record=await prisma.privateInvestorDeck.findUnique({where:{id:approval.id}});
       if(!openDeck(record as PrivateDeck|null,approval,approval,secret!))return json({error:"Approved private object unavailable or invalid."},409);
-      // This is review metadata, not consent to attach or submit.
-      return json({binding:approval,verified:true,externalAttachmentReady:false});
+      // A short-lived, signed challenge binds the owner review to these exact verified bytes.
+      const id=randomBytes(16).toString("hex"),digest=bindingDigest(approval),expiresAt=Date.now()+REVIEW_TTL;
+      const receipt={id,digest,expiresAt,proof:reviewProof(id,digest,expiresAt,secret!)};
+      return json({binding:approval,receipt,verified:true,externalAttachmentReady:false});
     }
-    if(action==="READ"){
-      const input=await boundedBody(req.body,1000);
-      const reviewed=input&&parseDeckApproval(input.toString("utf8"));
-      if(!reviewed)return json({error:"Exact reviewed object binding required."},400);
+    if(action==="CONFIRM_REVIEW"||action==="READ"){
+      const input=await boundedBody(req.body,2000);
+      let request:Record<string,unknown>;
+      try{request=JSON.parse(input?.toString("utf8")??"");}catch{return json({error:"Invalid document review request."},400);}
+      if(!request||typeof request!=="object"||Array.isArray(request))return json({error:"Invalid document review request."},400);
+      const confirming=action==="CONFIRM_REVIEW";
+      if(Object.keys(request).length!==(confirming?2:1)||(confirming&&request.confirmReview!==true))
+        return json({error:"Explicit internal document review confirmation required."},400);
+      const receipt=verifiedReceipt(request.receipt,approval,secret!,Date.now());
+      if(!receipt)return json({error:"Document review expired, changed or invalid."},409);
       const record=await prisma.privateInvestorDeck.findUnique({where:{id:approval.id}});
-      const bytes=openDeck(record as PrivateDeck|null,approval,reviewed,secret!);
+      const bytes=openDeck(record as PrivateDeck|null,approval,approval,secret!);
       if(!bytes)return json({error:"Reviewed object failed identity or integrity verification."},409);
+      // Persist only a signed opaque proof, not a document URL or unencrypted profile.
+      // Immutable upsert makes repeating the same confirmation idempotent.
+      const review=confirming?await prisma.applicationReview.upsert({where:{id:receipt.id},update:{},
+        create:{id:receipt.id,target:REVIEW_TARGET,venture:REVIEW_VENTURE,digest:receipt.digest,
+          ciphertext:receipt.proof,expiresAt:new Date(receipt.expiresAt)}}):
+        await prisma.applicationReview.findUnique({where:{id:receipt.id}});
+      if(!review||review.target!==REVIEW_TARGET||review.venture!==REVIEW_VENTURE||
+        review.digest!==receipt.digest||review.ciphertext!==receipt.proof||
+        review.expiresAt.getTime()!==receipt.expiresAt||review.expiresAt.getTime()<=Date.now())
+        return json({error:"No current confirmed owner document review."},409);
+      if(confirming)return json({binding:approval,receipt,verified:true,reviewSaved:true,externalAttachmentReady:false});
       return new NextResponse(new Uint8Array(bytes),{headers:{"Content-Type":"application/pdf","Content-Disposition":"attachment; filename=\"BrandSprk_Investor_Teaser_V07_Outbound.pdf\"","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
     }
     return json({error:"Unsupported document operation."},400);
