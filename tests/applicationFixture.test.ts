@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {startFixture,finishFixture,sealFixtureTicket,openFixtureTicket,planPlacePulse} from "../src/lib/automation/applicationFixture";
+import {startFixture,finishFixture,sealFixtureTicket,openFixtureTicket,planPlacePulse,sealDiscoveryReview,openDiscoveryReview} from "../src/lib/automation/applicationFixture";
 import type {FormDiscovery} from "../src/lib/automation/kernelPilot";
 const secret="fixture-test-secret";
 const read=()=>Response.json({success:true,result:{venture:"Example Venture",website:"https://example.com/",revenue:"",deckEmpty:true},stdout:"PRIVATE"});
@@ -56,4 +56,28 @@ test("review mapping is exact, venture-isolated, dated and blocks missing financ
  assert.equal(planPlacePulse({...d,verificationDetected:true},profile([entry]),now)[0].status,"manual");
  assert.equal(planPlacePulse({...d,fields:[...d.fields,d.fields[0]]},profile([entry]),now)[0].status,"manual");
  assert.deepEqual(planPlacePulse({...d,target:"lvlup"},profile([entry]),now),[]);
+});
+
+
+test("discovery review receipts bind exact field metadata to the owner and expire after 15 minutes",()=>{
+ const receipt=sealDiscoveryReview(d,secret,now);
+ assert.deepEqual(openDiscoveryReview(receipt,secret,now),d);
+ assert.equal(openDiscoveryReview(receipt,"different-owner",now),null);
+ assert.equal(openDiscoveryReview(receipt,secret,now-1),null);
+ assert.equal(openDiscoveryReview(receipt,secret,now+15*60_000),null);
+ const [payload,sig]=receipt.split(".");
+ const modified=Buffer.from(JSON.stringify({discovery:{...d,verificationDetected:true},issuedAt:now}),"utf8").toString("base64url");
+ assert.notEqual(modified,payload);
+ assert.equal(openDiscoveryReview(modified+"."+sig,secret,now),null);
+ assert.equal(openDiscoveryReview(receipt+"!",secret,now),null);
+ assert.throws(()=>sealDiscoveryReview({...d,target:"lvlup"},secret,now),/Unsupported/);
+ assert.equal(openDiscoveryReview(sealDiscoveryReview({...d,fields:[]},secret,now),secret,now),null);
+});
+test("signed discovery does not turn review proposals into a permission to transmit values",()=>{
+ const guarded={...d,uninspectedFrames:1};
+ const receipt=sealDiscoveryReview(guarded,secret,now);
+ const discovered=openDiscoveryReview(receipt,secret,now);
+ assert.ok(discovered);
+ assert.deepEqual(planPlacePulse(discovered,profile([entry]),now).map(x=>x.status),["manual","manual","manual","manual"]);
+ assert.doesNotMatch(receipt,/PRIVATE|example\.com/);
 });
