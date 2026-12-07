@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {canonicalProfile,canonicalReview,reviewDigest,encryptReview,decryptCurrentReview,reviewId} from "../src/lib/automation/applicationReview";
+import {canonicalProfile,canonicalReview,reviewDigest,encryptReview,decryptCurrentReview,reviewId,syntheticReviewDiscovery,isSyntheticReviewDiscovery} from "../src/lib/automation/applicationReview";
 import type {FormDiscovery} from "../src/lib/automation/kernelPilot";
 const d:FormDiscovery={target:"everywhere",status:200,verificationDetected:false,uninspectedFrames:0,fields:[
  {label:"Startup name",kind:"text",required:true},{label:"Website",kind:"url",required:true},
@@ -37,3 +37,5 @@ test("owner review encryption binds exact snapshot, record ID, key and current d
  assert.equal(reviewId("receipt",digest),id);
  assert.notEqual(reviewId("different",digest),id);
 });
+
+test("only the fixed synthetic review fixture qualifies",()=>{const f=syntheticReviewDiscovery();assert.equal(isSyntheticReviewDiscovery(f),true);assert.equal(isSyntheticReviewDiscovery(d),false);assert.equal(isSyntheticReviewDiscovery({...f,verificationDetected:true}),false);assert.equal(isSyntheticReviewDiscovery({...f,fields:[...f.fields,{label:"Other",kind:"text",required:true}]}),false);const s=canonicalReview(f);assert.ok(s);assert.deepEqual(s.rows.map(r=>r.status),["proposed","proposed","proposed","manual","manual","manual"]);});

@@ -57,10 +57,10 @@ export default function KernelPilotPage(){
   }
   const [target,setTarget]=useState<"pilot"|ApplicationTarget>("pilot");
   async function run(){
-    if(active.current||!approved||!ownerToken)return;
+    if(active.current||(!approved&&target!=="everywhere")||!ownerToken)return;
     active.current=true;setBusy(true);setApproved(false);setError("");setResult(null);clearReview();
     try {
-      const response=await fetch("/api/automation/kernel/pilot",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","x-application-owner-token":ownerToken},body:JSON.stringify(target==="pilot"?{action:"RUN_PILOT",approved:true}:{action:"DISCOVER_FORM",target,approved:true}),cache:"no-store"});
+      const response=await fetch("/api/automation/kernel/pilot",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","x-application-owner-token":ownerToken},body:JSON.stringify(target==="pilot"?{action:"RUN_PILOT",approved:true}:target==="everywhere"?{action:"PREPARE_SYNTHETIC_REVIEW",approved:true}:{action:"DISCOVER_FORM",target,approved:true}),cache:"no-store"});
       const data=await response.json();
       if(Array.isArray(data.steps)){setResult(data);setAnswerReview(Array.isArray(data.answerReview)?data.answerReview:[]);setReviewReceipt(typeof data.reviewReceipt==="string"?data.reviewReceipt:"");}
       else setError(data.error||"Unexpected response. Review Kernel sessions before retrying.");
@@ -77,10 +77,10 @@ export default function KernelPilotPage(){
       <button type="button" disabled={busy||!ownerToken} onClick={()=>{setOwnerToken("");setApproved(false);clearReview();}} className="rounded border px-3 py-1 text-sm">Clear credential</button>
     </section>
     <section className="rounded-lg border bg-white p-4 space-y-3">
-      <label className="block text-sm">Select test or application form<select className="ml-2 rounded border p-2" disabled={busy} value={target} onChange={e=>{setTarget(e.target.value as "pilot"|ApplicationTarget);setApproved(false);setResult(null);setError("");clearReview();}}><option value="pilot">Connection lifecycle test</option><option value="everywhere">Everywhere Ventures</option><option value="lvlup">LvlUp Ventures</option><option value="plusvc">Plus VC</option><option value="wamda">Wamda</option></select></label>
+      <label className="block text-sm">Select test or application form<select className="ml-2 rounded border p-2" disabled={busy} value={target} onChange={e=>{setTarget(e.target.value as "pilot"|ApplicationTarget);setApproved(false);setResult(null);setError("");clearReview();}}><option value="pilot">Connection lifecycle test</option><option value="everywhere">Everywhere / PlacePulse (synthetic only)</option><option value="lvlup">LvlUp Ventures</option><option value="plusvc">Plus VC</option><option value="wamda">Wamda</option></select></label>
       <p className="text-sm text-gray-600">Application discovery reads visible field labels only. It never fills fields, signs in, uploads files or submits forms.</p>
-      <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={approved} disabled={busy} onChange={e=>setApproved(e.target.checked)}/>I approve one metered browser run for the selected task.</label>
-      <button disabled={busy||!approved||!ownerToken} onClick={()=>void run()} className="rounded bg-brand-700 px-4 py-2 text-sm text-white disabled:opacity-40">{busy?"Running test…":target==="pilot"?"Run connection test":"Inspect application form"}</button>
+      <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={approved} disabled={busy} onChange={e=>setApproved(e.target.checked)}/>I approve one metered browser run for the selected task (not needed for the local synthetic review).</label>
+      <button disabled={busy||(!approved&&target!=="everywhere")||!ownerToken} onClick={()=>void run()} className="rounded bg-brand-700 px-4 py-2 text-sm text-white disabled:opacity-40">{busy?"Running test…":target==="pilot"?"Run connection test":target==="everywhere"?"Prepare local review":"Inspect application form"}</button>
       <p className="text-xs text-gray-500">Production only. No automatic retries. Keep the page open until the result is displayed.</p>
     </section>
     <section className="rounded-lg border bg-white p-4 space-y-3">
@@ -97,19 +97,19 @@ export default function KernelPilotPage(){
     </section>
     <section className="rounded-lg border bg-white p-4 space-y-2 text-sm">
       <h2 className="font-semibold">Saved owner application review</h2>
-      <button disabled={busy||!ownerToken} onClick={()=>void canonicalAction("LOAD_CANONICAL_REVIEW")} className="rounded border px-3 py-2 disabled:opacity-40">Resume latest Everywhere / PlacePulse review</button>
+      <button disabled={busy||!ownerToken} onClick={()=>void canonicalAction("LOAD_CANONICAL_REVIEW")} className="rounded border px-3 py-2 disabled:opacity-40">Resume latest synthetic Everywhere / PlacePulse review</button>
       {savedCanonical&&<><p role="status">{savedCanonical}</p><ul className="space-y-1">{answerReview.map((r,i)=><li key={i}>{r.label}: {r.status==="proposed"?r.value:"Manual review"}{r.source&&<span className="text-xs text-gray-500"> · {r.source}</span>}</li>)}</ul></>}
       <p className="text-xs text-gray-500">Encrypted review evidence only. A saved review does not preserve a browser, upload a deck, or permit submission.</p>
     </section>
     {error&&<p role="alert" className="rounded border p-3 text-red-700">{error}</p>}
     {result&&<section aria-live="polite" className="rounded-lg border bg-white p-4 space-y-2">
-      <h2 className="font-semibold">{result.ok?(result.discovery?"Application fields discovered":"Connection verified"):"Task not fully verified"}</h2>
+      <h2 className="font-semibold">{result.ok?(result.discovery?.target==="everywhere"?"Synthetic fields prepared (not an investor form)":result.discovery?"Application fields discovered":"Connection verified"):"Task not fully verified"}</h2>
       {result.steps.map(s=><div key={s.stage} className="border-t pt-2 text-sm"><strong>{s.stage}: {s.ok?"Passed":"Failed"}</strong> · {s.ms} ms {s.status?"· HTTP "+s.status:""}{s.detail&&<p>{s.detail}</p>}</div>)}
       <p className="text-sm">Cleanup: {result.cleanup} · Total: {result.totalMs} ms</p>
-      {result.discovery&&<div className="space-y-2 text-sm"><h3 className="font-medium">Discovered fields ({result.discovery.fields.length})</h3><p>{result.discovery.verificationDetected?"Possible verification or login detected. Stop for human review.":"No verification detected in inspected content; this is not proof none exists."} Uninspected frames: {result.discovery.uninspectedFrames}.</p><p>Current visible fields only. Multi-step or embedded forms may need further inspection.</p><ul className="list-disc pl-5">{result.discovery.fields.map((field,i)=><li key={i}>{field.label} · {field.kind}{field.required?" · required":""}</li>)}</ul></div>}
+      {result.discovery&&<div className="space-y-2 text-sm"><h3 className="font-medium">{result.discovery.target==="everywhere"?"Synthetic fields":"Discovered fields"} ({result.discovery.fields.length})</h3><p>{result.discovery.verificationDetected?"Possible verification or login detected. Stop for human review.":"No verification detected in inspected content; this is not proof none exists."} Uninspected frames: {result.discovery.uninspectedFrames}.</p><p>Current visible fields only. Multi-step or embedded forms may need further inspection.</p><ul className="list-disc pl-5">{result.discovery.fields.map((field,i)=><li key={i}>{field.label} · {field.kind}{field.required?" · required":""}</li>)}</ul></div>}
       {reviewReceipt&&<div className="border-t pt-3 text-sm space-y-2">
-        <h3 className="font-medium">Everywhere Ventures / PlacePulse answer review</h3>
-        <p>Review a private exact-label profile against this inspected form. The discovery receipt expires after 15 minutes. This step makes no browser request, does not save your profile, and does not fill or submit the form.</p>
+        <h3 className="font-medium">Synthetic Everywhere / PlacePulse answer review</h3>
+        <p>Review a private exact-label profile against the fixed local fixture. These are not verified investor fields. The discovery receipt expires after 15 minutes. This step makes no browser request, does not save your profile, and does not fill or submit the form.</p>
         <button disabled={busy||!ownerToken} onClick={()=>void canonicalAction("CANONICAL_REVIEW")} className="rounded border px-3 py-2 disabled:opacity-40">Propose answers from CRM facts</button>
         {canonicalDigest&&<div className="space-y-2"><label className="flex gap-2"><input type="checkbox" checked={confirmCanonical} disabled={busy} onChange={e=>setConfirmCanonical(e.target.checked)}/>I have reviewed these exact answers and approve saving this draft for later review only.</label><button disabled={busy||!confirmCanonical||!ownerToken} onClick={()=>void canonicalAction("SAVE_CANONICAL_REVIEW")} className="rounded border px-3 py-2 disabled:opacity-40">Save reviewed draft</button></div>}
         <label className="block">Owner-reviewed profile JSON<textarea className="block w-full rounded border p-2 font-mono text-xs" rows={7} maxLength={24000} disabled={busy} value={profile} onChange={e=>{setProfile(e.target.value);setProfileReviewed(false);setAnswerReview([]);setCanonicalDigest("");setConfirmCanonical(false);setSavedCanonical("");}} placeholder={'{"venture":"PLACEPULSE","target":"everywhere","entries":[{"label":"exact field label","kind":"text","value":"verified answer","source":"owner-reviewed source","verifiedAt":"ISO timestamp"}]}'}/></label>

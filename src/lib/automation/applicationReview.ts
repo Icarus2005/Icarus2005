@@ -65,3 +65,7 @@ export function decryptCurrentReview(value:string,secret:string,id:string,digest
 export function reviewId(receipt:string,digest:string) {
   return createHash("sha256").update("arqone-review-v1\0"+receipt+"\0"+digest).digest("hex");
 }
+
+// A local review fixture, not evidence of any real investor fields.
+export function syntheticReviewDiscovery():FormDiscovery { return {target:"everywhere",status:200,verificationDetected:false,uninspectedFrames:0,fields:[{label:"Startup name",kind:"text",required:true},{label:"Website",kind:"url",required:true},{label:"Fundraising target (USD)",kind:"number",required:true},{label:"MRR",kind:"number",required:true},{label:"Consent",kind:"checkbox",required:true},{label:"Deck",kind:"file",required:true}]}; }
+export function isSyntheticReviewDiscovery(d:FormDiscovery|null|undefined){return !!d&&JSON.stringify(d)===JSON.stringify(syntheticReviewDiscovery());}

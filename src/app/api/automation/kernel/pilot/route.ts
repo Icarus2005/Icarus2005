@@ -4,7 +4,7 @@ import { pilotAuthorized, applicationOwnerAuthorized, runKernelPilot, isApplicat
 
 import { startFixture, finishFixture, planPlacePulse, sealDiscoveryReview, openDiscoveryReview } from "@/lib/automation/applicationFixture";
 
-import { canonicalReview, reviewDigest, encryptReview, decryptCurrentReview, reviewId, REVIEW_RETENTION_MS } from "@/lib/automation/applicationReview";
+import { canonicalReview, reviewDigest, encryptReview, decryptCurrentReview, reviewId, REVIEW_RETENTION_MS, syntheticReviewDiscovery, isSyntheticReviewDiscovery } from "@/lib/automation/applicationReview";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -29,6 +29,13 @@ export async function POST(req: NextRequest) {
     try {payload=JSON.parse(input);} catch {return json({error:"Invalid pilot request."},400);}
     if(!payload || typeof payload!=="object" || Array.isArray(payload) || payload.approved!==true) return json({error:"Explicit approval is required for each browser action."},400);
     delete payload.approved;
+    // No real browser discovery for the unverified venture/route combination.
+    if(payload.action==="DISCOVER_FORM" && payload.target==="everywhere")return json({error:"Real route unverified. Use synthetic review only."},409);
+    if(payload.action==="PREPARE_SYNTHETIC_REVIEW"){
+      if(Object.keys(payload).length!==1)return json({error:"Invalid synthetic review request."},400);
+      const discovery=syntheticReviewDiscovery();
+      return json({ok:true,steps:[],totalMs:0,cleanup:"not-created",title:"Local synthetic fixture (not an investor form)",checkedAt:new Date().toISOString(),discovery,answerReview:planPlacePulse(discovery,undefined),reviewReceipt:sealDiscoveryReview(discovery,ownerSecret),reviewOnly:true});
+    }
     // Owner-only persisted review of canonical CRM facts. No browser or external write.
     if(payload.action==="CANONICAL_REVIEW" || payload.action==="SAVE_CANONICAL_REVIEW") {
       const saving=payload.action==="SAVE_CANONICAL_REVIEW";
@@ -36,7 +43,7 @@ export async function POST(req: NextRequest) {
         (saving&&(payload.confirmReview!==true||typeof payload.digest!=="string")))
         return json({error:"Invalid canonical review request."},400);
       const discovery=openDiscoveryReview(payload.receipt,ownerSecret);
-      const snapshot=discovery&&canonicalReview(discovery);
+      const snapshot=discovery&&isSyntheticReviewDiscovery(discovery)&&canonicalReview(discovery);
       if(!snapshot)return json({error:"No safely mapped current discovery. Inspect the application again or review manually."},409);
       const digest=reviewDigest(snapshot);
       if(!saving)return json({answerReview:snapshot.rows,digest,reviewOnly:true});
@@ -47,7 +54,7 @@ export async function POST(req: NextRequest) {
         where:{id},update:{},create:{id,target:snapshot.target,venture:snapshot.venture,digest,
           ciphertext:encryptReview(snapshot,ownerSecret,id),reviewedAt:now,expiresAt:new Date(now.getTime()+REVIEW_RETENTION_MS)}
       });
-      if(record.expiresAt<=now || !decryptCurrentReview(record.ciphertext,ownerSecret,id,digest))
+      if(record.expiresAt<=now || !isSyntheticReviewDiscovery(decryptCurrentReview(record.ciphertext,ownerSecret,id,digest)?.discovery))
         return json({error:"Saved review expired or invalid. Inspect again."},409);
       return json({answerReview:snapshot.rows,digest,reviewOnly:true,saved:true,reviewedAt:record.reviewedAt,expiresAt:record.expiresAt});
     }
@@ -55,14 +62,14 @@ export async function POST(req: NextRequest) {
       if(Object.keys(payload).length!==1)return json({error:"Invalid load request."},400);
       const record=await prisma.applicationReview.findFirst({where:{target:"everywhere",venture:"PLACEPULSE",expiresAt:{gt:new Date()}},orderBy:[{reviewedAt:"desc"},{id:"desc"}]});
       const snapshot=record&&decryptCurrentReview(record.ciphertext,ownerSecret,record.id,record.digest);
-      if(!record||!snapshot)return json({error:"No current owner review. Inspect and review again."},404);
+      if(!record||!snapshot||!isSyntheticReviewDiscovery(snapshot.discovery))return json({error:"No current owner review. Inspect and review again."},404);
       return json({answerReview:snapshot.rows,digest:record.digest,reviewOnly:true,saved:true,reviewedAt:record.reviewedAt,expiresAt:record.expiresAt});
     }
     // Owner-only offline review: never contacts Kernel, stores profile data or mutates a form.
     if(payload.action==="REVIEW_PROFILE") {
       if(Object.keys(payload).length!==3||typeof payload.profile!=="string"||payload.profile.length>24_000) return json({error:"Invalid review profile."},400);
       const discovery=openDiscoveryReview(payload.receipt,ownerSecret);
-      if(!discovery) return json({error:"Discovery receipt invalid or expired. Inspect the application again before reviewing."},409);
+      if(!discovery||!isSyntheticReviewDiscovery(discovery)) return json({error:"Synthetic receipt invalid or expired."},409);
       try {
         const profile=JSON.parse(payload.profile);
         if(profile?.venture!=="PLACEPULSE"||profile?.target!=="everywhere"||!Array.isArray(profile.entries)||profile.entries.length>80)throw new Error();
@@ -93,7 +100,7 @@ export async function POST(req: NextRequest) {
       return runKernelPilot(key,fetch,target);
     },{timeout:28000,maxWait:1000});
     if (!result) return json({error:"A pilot is already running. Review its result before another test."},409);
-    return json({...result,...(result.ok&&result.discovery?.target==="everywhere"?{answerReview:planPlacePulse(result.discovery,undefined),reviewReceipt:sealDiscoveryReview(result.discovery,ownerSecret)}:{})},result.ok?200:502);
+    return json(result,result.ok?200:502);
   } catch {
     return json({error:"Pilot could not complete. Do not retry until you have checked the Kernel sessions dashboard."},503);
   }
