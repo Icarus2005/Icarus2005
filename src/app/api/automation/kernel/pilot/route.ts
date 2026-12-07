@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { pilotAuthorized, applicationOwnerAuthorized, runKernelPilot, isApplicationTarget, type ApplicationTarget } from "@/lib/automation/kernelPilot";
 
-import { startFixture, finishFixture, planPlacePulse } from "@/lib/automation/applicationFixture";
+import { startFixture, finishFixture, planPlacePulse, sealDiscoveryReview, openDiscoveryReview } from "@/lib/automation/applicationFixture";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,20 +18,33 @@ export async function POST(req: NextRequest) {
   // A shared CRM login alone must never authorize a metered browser action.
   if (!applicationOwnerAuthorized(req.headers.get("x-application-owner-token"), process.env.CRM_APPLICATION_OWNER_TOKEN, process.env.CRM_ACCESS_PASSWORD))
     return json({error:"Separate Application Agent owner authorization required."},403);
-  const key = process.env.KERNEL_API_KEY?.trim();
-  if (!key) return json({error:"KERNEL_API_KEY is not available in the function runtime."},503);
+  const ownerSecret = process.env.CRM_APPLICATION_OWNER_TOKEN!;
   try {
     const input = await req.text();
     let target: ApplicationTarget | undefined;
-    if(input.length>800) return json({error:"Invalid pilot request."},400);
+    if(input.length>80_000) return json({error:"Invalid pilot request."},400);
     let payload: Record<string,unknown>;
     try {payload=JSON.parse(input);} catch {return json({error:"Invalid pilot request."},400);}
     if(!payload || typeof payload!=="object" || Array.isArray(payload) || payload.approved!==true) return json({error:"Explicit approval is required for each browser action."},400);
     delete payload.approved;
+    // Owner-only offline review: never contacts Kernel, stores profile data or mutates a form.
+    if(payload.action==="REVIEW_PROFILE") {
+      if(Object.keys(payload).length!==3||typeof payload.profile!=="string"||payload.profile.length>24_000) return json({error:"Invalid review profile."},400);
+      const discovery=openDiscoveryReview(payload.receipt,ownerSecret);
+      if(!discovery) return json({error:"Discovery receipt invalid or expired. Inspect the application again before reviewing."},409);
+      try {
+        const profile=JSON.parse(payload.profile);
+        if(profile?.venture!=="PLACEPULSE"||profile?.target!=="everywhere"||!Array.isArray(profile.entries)||profile.entries.length>80)throw new Error();
+      }catch{return json({error:"Provide an explicit PlacePulse / Everywhere profile with at most 80 entries."},400);}
+      return json({answerReview:planPlacePulse(discovery,payload.profile),reviewOnly:true});
+    }
+    if(input.length>800) return json({error:"Invalid pilot request."},400);
+    const key = process.env.KERNEL_API_KEY?.trim();
+    if (!key) return json({error:"KERNEL_API_KEY is not available in the function runtime."},503);
     if (payload.action==="START_FIXTURE" || payload.action==="REVIEW_FIXTURE" || payload.action==="CLOSE_FIXTURE") {
       const start=payload.action==="START_FIXTURE";
       if(Object.keys(payload).length!==(start?1:2)||(!start&&typeof payload.token!=="string"))return json({error:"Invalid fixture request."},400);
-      const secret=key+"\0"+process.env.CRM_ACCESS_PASSWORD;
+      const secret=key+"\0"+process.env.CRM_ACCESS_PASSWORD+"\0"+ownerSecret;
       const result=await prisma.$transaction(async tx=>{
         const [lock]=await tx.$queryRaw<{acquired:boolean}[]>`SELECT pg_try_advisory_xact_lock(931024772::bigint) AS acquired`;
         if(!lock?.acquired)return null;
@@ -49,7 +62,7 @@ export async function POST(req: NextRequest) {
       return runKernelPilot(key,fetch,target);
     },{timeout:28000,maxWait:1000});
     if (!result) return json({error:"A pilot is already running. Review its result before another test."},409);
-    return json({...result,...(result.ok&&result.discovery?.target==="everywhere"?{answerReview:planPlacePulse(result.discovery,undefined)}:{})},result.ok?200:502);
+    return json({...result,...(result.ok&&result.discovery?.target==="everywhere"?{answerReview:planPlacePulse(result.discovery,undefined),reviewReceipt:sealDiscoveryReview(result.discovery,ownerSecret)}:{})},result.ok?200:502);
   } catch {
     return json({error:"Pilot could not complete. Do not retry until you have checked the Kernel sessions dashboard."},503);
   }
