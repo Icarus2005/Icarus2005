@@ -619,3 +619,16 @@ model FundraisingDispatch {
 
   @@index([prospectId, state])
 }
+
+// Immutable, encrypted owner review evidence. Never represents an application submission.
+model ApplicationReview {
+  id          String   @id
+  target      String
+  venture     String
+  digest      String
+  ciphertext  String
+  reviewedAt  DateTime @default(now())
+  expiresAt   DateTime
+
+  @@index([target, venture, reviewedAt])
+}

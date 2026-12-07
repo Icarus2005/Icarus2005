@@ -28,7 +28,7 @@ test("outreach view does not bypass historical, duplicate, uncertain-delivery or
 test("fresh introduction template keeps venture facts and briefing links separate", () => {
   const brand = betaIntroduction("brandsprk-preseed-2026");
   const place = betaIntroduction("placepulse-preseed-2026");
-  assert.ok(brand.body.includes("$300,000") && brand.body.includes("https://www.brandsprk.io/invest"));
+  assert.ok(brand.body.includes("$750,000") && brand.body.includes("https://www.brandsprk.io/invest"));
   assert.ok(!brand.body.includes("placepulse.io"));
   assert.ok(place.body.includes("$1,500,000") && place.body.includes("https://www.placepulse.io/invest"));
   assert.ok(!place.body.includes("brandsprk.io"));

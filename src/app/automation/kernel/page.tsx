@@ -14,10 +14,28 @@ export default function KernelPilotPage(){
   const [reviewReceipt,setReviewReceipt]=useState("");
   const [profile,setProfile]=useState("");
   const [profileReviewed,setProfileReviewed]=useState(false);
-  function clearReview(){setAnswerReview([]);setReviewReceipt("");setProfile("");setProfileReviewed(false);}
+  const [canonicalDigest,setCanonicalDigest]=useState("");
+  const [confirmCanonical,setConfirmCanonical]=useState(false);
+  const [savedCanonical,setSavedCanonical]=useState("");
+  function clearReview(){setAnswerReview([]);setReviewReceipt("");setProfile("");setProfileReviewed(false);setCanonicalDigest("");setConfirmCanonical(false);setSavedCanonical("");}
+  async function canonicalAction(action:"CANONICAL_REVIEW"|"SAVE_CANONICAL_REVIEW"|"LOAD_CANONICAL_REVIEW"){
+    if(active.current||!ownerToken||(action!=="LOAD_CANONICAL_REVIEW"&&!reviewReceipt)||(action==="SAVE_CANONICAL_REVIEW"&&(!canonicalDigest||!confirmCanonical)))return;
+    active.current=true;setBusy(true);setError("");setConfirmCanonical(false);
+    if(action!=="SAVE_CANONICAL_REVIEW"){setCanonicalDigest("");setSavedCanonical("");setAnswerReview([]);setProfileReviewed(false);}
+    try{
+      const body=action==="LOAD_CANONICAL_REVIEW"?{action,approved:true}:action==="CANONICAL_REVIEW"?{action,approved:true,receipt:reviewReceipt}:{action,approved:true,receipt:reviewReceipt,digest:canonicalDigest,confirmReview:true};
+      const res=await fetch("/api/automation/kernel/pilot",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","x-application-owner-token":ownerToken},body:JSON.stringify(body)});
+      const data=await res.json();
+      if(!res.ok||data.reviewOnly!==true||!Array.isArray(data.answerReview)||typeof data.digest!=="string")throw new Error(data.error||"CRM review failed.");
+      setAnswerReview(data.answerReview);setProfileReviewed(true);
+      if(action==="CANONICAL_REVIEW")setCanonicalDigest(data.digest);
+      if(data.saved===true){setCanonicalDigest("");setSavedCanonical("Owner review saved at "+new Date(data.reviewedAt).toLocaleString()+". Expires "+new Date(data.expiresAt).toLocaleString()+". No submission authorized.");}
+    }catch(e){setError(e instanceof Error?e.message:"CRM review failed.");}
+    finally{active.current=false;setBusy(false);}
+  }
   async function reviewProfile(){
     if(active.current||!ownerToken||!reviewReceipt||!profile.trim())return;
-    active.current=true;setBusy(true);setError("");setProfileReviewed(false);
+    active.current=true;setBusy(true);setError("");setProfileReviewed(false);setCanonicalDigest("");setConfirmCanonical(false);setSavedCanonical("");
     try{
       const res=await fetch("/api/automation/kernel/pilot",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","x-application-owner-token":ownerToken},body:JSON.stringify({action:"REVIEW_PROFILE",approved:true,receipt:reviewReceipt,profile})});
       const data=await res.json();
@@ -77,6 +95,12 @@ export default function KernelPilotPage(){
         <p>Cleanup: {fixture.cleanup||"unknown"}</p>{fixture.error&&<p role="alert">{fixture.error}</p>}
       </div>}
     </section>
+    <section className="rounded-lg border bg-white p-4 space-y-2 text-sm">
+      <h2 className="font-semibold">Saved owner application review</h2>
+      <button disabled={busy||!ownerToken} onClick={()=>void canonicalAction("LOAD_CANONICAL_REVIEW")} className="rounded border px-3 py-2 disabled:opacity-40">Resume latest Everywhere / PlacePulse review</button>
+      {savedCanonical&&<><p role="status">{savedCanonical}</p><ul className="space-y-1">{answerReview.map((r,i)=><li key={i}>{r.label}: {r.status==="proposed"?r.value:"Manual review"}{r.source&&<span className="text-xs text-gray-500"> · {r.source}</span>}</li>)}</ul></>}
+      <p className="text-xs text-gray-500">Encrypted review evidence only. A saved review does not preserve a browser, upload a deck, or permit submission.</p>
+    </section>
     {error&&<p role="alert" className="rounded border p-3 text-red-700">{error}</p>}
     {result&&<section aria-live="polite" className="rounded-lg border bg-white p-4 space-y-2">
       <h2 className="font-semibold">{result.ok?(result.discovery?"Application fields discovered":"Connection verified"):"Task not fully verified"}</h2>
@@ -86,8 +110,10 @@ export default function KernelPilotPage(){
       {reviewReceipt&&<div className="border-t pt-3 text-sm space-y-2">
         <h3 className="font-medium">Everywhere Ventures / PlacePulse answer review</h3>
         <p>Review a private exact-label profile against this inspected form. The discovery receipt expires after 15 minutes. This step makes no browser request, does not save your profile, and does not fill or submit the form.</p>
-        <label className="block">Owner-reviewed profile JSON<textarea className="block w-full rounded border p-2 font-mono text-xs" rows={7} maxLength={24000} disabled={busy} value={profile} onChange={e=>{setProfile(e.target.value);setProfileReviewed(false);setAnswerReview([]);}} placeholder={'{"venture":"PLACEPULSE","target":"everywhere","entries":[{"label":"exact field label","kind":"text","value":"verified answer","source":"owner-reviewed source","verifiedAt":"ISO timestamp"}]}'}/></label>
-        <div className="flex gap-2"><button disabled={busy||!ownerToken||!profile.trim()} onClick={()=>void reviewProfile()} className="rounded border px-3 py-2 disabled:opacity-40">Review profile only</button><button disabled={busy} onClick={()=>{setProfile("");setProfileReviewed(false);setAnswerReview([]);}} className="rounded border px-3 py-2">Clear private profile</button></div>
+        <button disabled={busy||!ownerToken} onClick={()=>void canonicalAction("CANONICAL_REVIEW")} className="rounded border px-3 py-2 disabled:opacity-40">Propose answers from CRM facts</button>
+        {canonicalDigest&&<div className="space-y-2"><label className="flex gap-2"><input type="checkbox" checked={confirmCanonical} disabled={busy} onChange={e=>setConfirmCanonical(e.target.checked)}/>I have reviewed these exact answers and approve saving this draft for later review only.</label><button disabled={busy||!confirmCanonical||!ownerToken} onClick={()=>void canonicalAction("SAVE_CANONICAL_REVIEW")} className="rounded border px-3 py-2 disabled:opacity-40">Save reviewed draft</button></div>}
+        <label className="block">Owner-reviewed profile JSON<textarea className="block w-full rounded border p-2 font-mono text-xs" rows={7} maxLength={24000} disabled={busy} value={profile} onChange={e=>{setProfile(e.target.value);setProfileReviewed(false);setAnswerReview([]);setCanonicalDigest("");setConfirmCanonical(false);setSavedCanonical("");}} placeholder={'{"venture":"PLACEPULSE","target":"everywhere","entries":[{"label":"exact field label","kind":"text","value":"verified answer","source":"owner-reviewed source","verifiedAt":"ISO timestamp"}]}'}/></label>
+        <div className="flex gap-2"><button disabled={busy||!ownerToken||!profile.trim()} onClick={()=>void reviewProfile()} className="rounded border px-3 py-2 disabled:opacity-40">Review profile only</button><button disabled={busy} onClick={()=>{setProfile("");setProfileReviewed(false);setAnswerReview([]);setCanonicalDigest("");setConfirmCanonical(false);setSavedCanonical("");}} className="rounded border px-3 py-2">Clear private profile</button></div>
         {profileReviewed&&<p role="status">Proposed answers are for owner review only, not approved for transmission.</p>}
         <ul className="space-y-2">{answerReview.map((r,i)=><li key={i} className="border-b pb-2"><strong>{r.label}</strong>{r.required?" (required)":""}: {r.status==="manual"?"Manual review":r.status==="proposed"?"Proposed answer":"Missing verified answer"}{r.status==="proposed"&&<><p className="whitespace-pre-wrap break-words">{r.value}</p><p className="text-xs text-gray-500">Source: {r.source} · Verified: {r.verifiedAt}</p></>}</li>)}</ul>
       </div>}

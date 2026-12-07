@@ -4,6 +4,8 @@ import { pilotAuthorized, applicationOwnerAuthorized, runKernelPilot, isApplicat
 
 import { startFixture, finishFixture, planPlacePulse, sealDiscoveryReview, openDiscoveryReview } from "@/lib/automation/applicationFixture";
 
+import { canonicalReview, reviewDigest, encryptReview, decryptCurrentReview, reviewId, REVIEW_RETENTION_MS } from "@/lib/automation/applicationReview";
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -27,6 +29,35 @@ export async function POST(req: NextRequest) {
     try {payload=JSON.parse(input);} catch {return json({error:"Invalid pilot request."},400);}
     if(!payload || typeof payload!=="object" || Array.isArray(payload) || payload.approved!==true) return json({error:"Explicit approval is required for each browser action."},400);
     delete payload.approved;
+    // Owner-only persisted review of canonical CRM facts. No browser or external write.
+    if(payload.action==="CANONICAL_REVIEW" || payload.action==="SAVE_CANONICAL_REVIEW") {
+      const saving=payload.action==="SAVE_CANONICAL_REVIEW";
+      if(Object.keys(payload).length!==(saving?4:2)||typeof payload.receipt!=="string"||
+        (saving&&(payload.confirmReview!==true||typeof payload.digest!=="string")))
+        return json({error:"Invalid canonical review request."},400);
+      const discovery=openDiscoveryReview(payload.receipt,ownerSecret);
+      const snapshot=discovery&&canonicalReview(discovery);
+      if(!snapshot)return json({error:"No safely mapped current discovery. Inspect the application again or review manually."},409);
+      const digest=reviewDigest(snapshot);
+      if(!saving)return json({answerReview:snapshot.rows,digest,reviewOnly:true});
+      if(payload.digest!==digest)return json({error:"The review changed. Review the current answers again."},409);
+      const id=reviewId(payload.receipt,digest);
+      const now=new Date();
+      const record=await prisma.applicationReview.upsert({
+        where:{id},update:{},create:{id,target:snapshot.target,venture:snapshot.venture,digest,
+          ciphertext:encryptReview(snapshot,ownerSecret,id),reviewedAt:now,expiresAt:new Date(now.getTime()+REVIEW_RETENTION_MS)}
+      });
+      if(record.expiresAt<=now || !decryptCurrentReview(record.ciphertext,ownerSecret,id,digest))
+        return json({error:"Saved review expired or invalid. Inspect again."},409);
+      return json({answerReview:snapshot.rows,digest,reviewOnly:true,saved:true,reviewedAt:record.reviewedAt,expiresAt:record.expiresAt});
+    }
+    if(payload.action==="LOAD_CANONICAL_REVIEW") {
+      if(Object.keys(payload).length!==1)return json({error:"Invalid load request."},400);
+      const record=await prisma.applicationReview.findFirst({where:{target:"everywhere",venture:"PLACEPULSE",expiresAt:{gt:new Date()}},orderBy:[{reviewedAt:"desc"},{id:"desc"}]});
+      const snapshot=record&&decryptCurrentReview(record.ciphertext,ownerSecret,record.id,record.digest);
+      if(!record||!snapshot)return json({error:"No current owner review. Inspect and review again."},404);
+      return json({answerReview:snapshot.rows,digest:record.digest,reviewOnly:true,saved:true,reviewedAt:record.reviewedAt,expiresAt:record.expiresAt});
+    }
     // Owner-only offline review: never contacts Kernel, stores profile data or mutates a form.
     if(payload.action==="REVIEW_PROFILE") {
       if(Object.keys(payload).length!==3||typeof payload.profile!=="string"||payload.profile.length>24_000) return json({error:"Invalid review profile."},400);
