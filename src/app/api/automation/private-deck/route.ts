@@ -48,6 +48,21 @@ export async function POST(req:NextRequest){
       if(!openDeck(record as PrivateDeck,approval,approval,secret!))return json({error:"Existing object failed integrity readback."},409);
       return json({stored:true,verified:true,binding:approval,externalAttachmentReady:false});
     }
+    if(action==="RESUME_REVIEW"){
+      // Restore only an unexpired, confirmed internal review of the currently
+      // pinned immutable object. Reloading never extends its original deadline.
+      const record=await prisma.privateInvestorDeck.findUnique({where:{id:approval.id}});
+      if(!openDeck(record as PrivateDeck|null,approval,approval,secret!))return json({error:"Approved private object unavailable or invalid."},409);
+      const now=Date.now();
+      const review=await prisma.applicationReview.findFirst({
+        where:{target:REVIEW_TARGET,venture:REVIEW_VENTURE,digest:bindingDigest(approval),expiresAt:{gt:new Date(now)}},
+        orderBy:[{reviewedAt:"desc"},{id:"desc"}]
+      });
+      const receipt=review&&verifiedReceipt({id:review.id,digest:review.digest,expiresAt:review.expiresAt.getTime(),proof:review.ciphertext},approval,secret!,Date.now());
+      if(!review||review.target!==REVIEW_TARGET||review.venture!==REVIEW_VENTURE||!receipt)
+        return json({error:"No current confirmed owner document review."},409);
+      return json({binding:approval,receipt,verified:true,reviewSaved:true,externalAttachmentReady:false});
+    }
     if(action==="REVIEW"){
       const record=await prisma.privateInvestorDeck.findUnique({where:{id:approval.id}});
       if(!openDeck(record as PrivateDeck|null,approval,approval,secret!))return json({error:"Approved private object unavailable or invalid."},409);
