@@ -111,6 +111,7 @@ export default function KernelPilotPage(){
   // In-memory only: never persist the independent owner credential or include it in a URL.
   const [ownerToken,setOwnerToken]=useState("");
   const [ownerRevision,setOwnerRevision]=useState(0);
+  const [ownerCheck,setOwnerCheck]=useState("");
   const [fixture,setFixture]=useState<{ok?:boolean;token?:string;expiresAt?:number;verified?:boolean;cleanup?:string;error?:string;fields?:Record<string,string>}|null>(null);
   const [answerReview,setAnswerReview]=useState<{label:string;kind:string;required:boolean;status:string;value?:string;source?:string;verifiedAt?:string}[]>([]);
   const [reviewReceipt,setReviewReceipt]=useState("");
@@ -147,6 +148,17 @@ export default function KernelPilotPage(){
     finally{active.current=false;setBusy(false);}
   }
   const active=useRef(false);
+  async function checkOwner(){
+    if(active.current||busy||!ownerToken)return;
+    active.current=true;setBusy(true);setOwnerCheck("");setError("");
+    try{
+      const res=await fetch("/api/automation/kernel/pilot",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","x-application-owner-token":ownerToken},body:JSON.stringify({action:"CHECK_OWNER_AUTH",approved:true})});
+      const data=await res.json();
+      if(!res.ok||data.authorized!==true||data.productionOnly!==true||data.providerCalled!==false||data.databaseCalled!==false){setOwnerCheck(res.status===403?"Authorization denied. Check the production URL and independent owner credential.":"Owner check failed. No successful acceptance recorded.");return;}
+      setOwnerCheck("Owner authorization verified. No provider or database call.");
+    }catch{setOwnerCheck("Owner check could not be verified.");}
+    finally{active.current=false;setBusy(false);}
+  }
   async function fixtureAction(action:"START_FIXTURE"|"REVIEW_FIXTURE"|"CLOSE_FIXTURE"){
     if(active.current||!ownerToken||(action==="START_FIXTURE"&&!approved))return;
     active.current=true;setBusy(true);setApproved(false);setError("");
@@ -174,9 +186,11 @@ export default function KernelPilotPage(){
     <h1 className="text-2xl font-semibold">Kernel browser connection pilot</h1>
     <p className="text-sm text-gray-600">A single, headless browser opens the public example.com test page, verifies the response and is terminated. No credentials, persistent profiles, submissions, purchases or client information are used. The browser has a 60-second inactivity timeout.</p>
     <section className="rounded-lg border bg-white p-4 space-y-2">
-      <label className="block text-sm">Application Agent owner credential<input className="block w-full rounded border p-2" type="password" autoComplete="off" spellCheck={false} value={ownerToken} onChange={e=>{setOwnerToken(e.target.value);setOwnerRevision(v=>v+1);setApproved(false);clearReview();}} disabled={busy} /></label>
+      <label className="block text-sm">Application Agent owner credential<input className="block w-full rounded border p-2" type="password" autoComplete="off" spellCheck={false} value={ownerToken} onChange={e=>{setOwnerToken(e.target.value);setOwnerCheck("");setOwnerRevision(v=>v+1);setApproved(false);clearReview();}} disabled={busy} /></label>
       <p className="text-xs text-gray-500">Separate from the CRM login. Kept only in this open page. All browser tasks fail closed if the deployment has no independent owner credential configured.</p>
-      <button type="button" disabled={busy||!ownerToken} onClick={()=>{setOwnerToken("");setOwnerRevision(v=>v+1);setApproved(false);clearReview();}} className="rounded border px-3 py-1 text-sm">Clear credential</button>
+      <button type="button" disabled={busy||!ownerToken} onClick={()=>{setOwnerToken("");setOwnerCheck("");setOwnerRevision(v=>v+1);setApproved(false);clearReview();}} className="rounded border px-3 py-1 text-sm">Clear credential</button>
+      <button type="button" disabled={busy||!ownerToken} onClick={()=>void checkOwner()} className="ml-2 rounded border px-3 py-1 text-sm disabled:opacity-40">Verify owner access (no browser cost)</button>
+      {ownerCheck&&<p role="status" className="text-sm">{ownerCheck}</p>}
     </section>
     <PrivateDeckPanel key={ownerRevision} ownerToken={ownerToken} busy={busy} setBusy={setBusy}/>
     <section className="rounded-lg border bg-white p-4 space-y-3">
