@@ -1,4 +1,4 @@
-import { fundraisingRound, type Draft, type RoundKey } from "./rules";
+import { hasSupersededBrandSprkAsk, fundraisingRound, type Draft, type RoundKey } from "./rules";
 
 export const BATCH_LIMIT = 5;
 export type BatchCandidate = {
@@ -16,7 +16,7 @@ export function eligibleBatchDraft(route: BatchCandidate, excludedEmails: string
       route.sourceStatus.toLowerCase().includes("submitted")) return;
   const url = fundraisingRound(route.roundKey).briefingUrl;
   return route.drafts.find(d => d.channel.toUpperCase() === "EMAIL" && !!d.subject.trim() &&
-    !!d.body.trim() && d.body.includes(url) && !d.condition.toLowerCase().includes("original acknowledgement thread"));
+    !!d.body.trim() && !hasSupersededBrandSprkAsk(route.roundKey, d.subject, d.body) && d.body.includes(url) && !d.condition.toLowerCase().includes("original acknowledgement thread"));
 }
 
 export function dubaiDayStart(now: Date): Date {
