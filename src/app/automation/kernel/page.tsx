@@ -2,6 +2,93 @@
 import {useRef,useState} from "react";
 import Link from "next/link";
 import type { KernelPilotResult, ApplicationTarget } from "@/lib/automation/kernelPilot";
+
+type DocumentBinding={id:string;version:string;sha256:string;bytes:number};
+type DocumentReceipt={id:string;digest:string;expiresAt:number;proof:string};
+type DocumentReview={binding:DocumentBinding;receipt:DocumentReceipt};
+function isDocumentBinding(value:unknown):value is DocumentBinding{
+  if(!value||typeof value!=="object")return false;
+  const v=value as DocumentBinding;
+  return typeof v.id==="string"&&/^[a-zA-Z0-9_-]{16,128}$/.test(v.id)&&v.version==="BrandSprk-V07-outbound"&&typeof v.sha256==="string"&&/^[a-f0-9]{64}$/.test(v.sha256)&&Number.isSafeInteger(v.bytes)&&v.bytes>=8&&v.bytes<=2_000_000;
+}
+function isDocumentReceipt(value:unknown):value is DocumentReceipt{
+  if(!value||typeof value!=="object")return false;
+  const v=value as DocumentReceipt;
+  return typeof v.id==="string"&&/^[a-f0-9]{32}$/.test(v.id)&&typeof v.digest==="string"&&/^[a-f0-9]{64}$/.test(v.digest)&&typeof v.proof==="string"&&/^[a-f0-9]{64}$/.test(v.proof)&&Number.isSafeInteger(v.expiresAt)&&v.expiresAt>Date.now();
+}
+const sameDocument=(a:DocumentBinding,b:DocumentBinding)=>a.id===b.id&&a.version===b.version&&a.sha256===b.sha256&&a.bytes===b.bytes;
+const sameReceipt=(a:DocumentReceipt,b:DocumentReceipt)=>a.id===b.id&&a.digest===b.digest&&a.expiresAt===b.expiresAt&&a.proof===b.proof;
+
+function PrivateDeckPanel({ownerToken,busy,setBusy}:{ownerToken:string;busy:boolean;setBusy:(v:boolean)=>void}){
+  const [file,setFile]=useState<File|null>(null);
+  const [ingestConsent,setIngestConsent]=useState(false);
+  const [review,setReview]=useState<DocumentReview|null>(null);
+  const [confirm,setConfirm]=useState(false);
+  const [saved,setSaved]=useState(false);
+  const [status,setStatus]=useState("");
+  const active=useRef(false);
+  const picker=useRef<HTMLInputElement>(null);
+  function resetReview(){setReview(null);setConfirm(false);setSaved(false);}
+  async function perform(action:"INGEST"|"REVIEW"|"CONFIRM_REVIEW"|"READ"){
+    if(active.current||busy||!ownerToken)return;
+    if(action==="INGEST"&&(!file||!ingestConsent||file.size<8||file.size>2_000_000||!file.name.toLowerCase().endsWith(".pdf")))return;
+    if((action==="CONFIRM_REVIEW"||action==="READ")&&(!review||review.receipt.expiresAt<=Date.now())){resetReview();setStatus("Review expired. Inspect the approved object again.");return;}
+    if(action==="CONFIRM_REVIEW"&&!confirm)return;
+    if(action==="READ"&&!saved)return;
+    active.current=true;setBusy(true);setStatus("");
+    if(action==="INGEST"||action==="REVIEW")resetReview();
+    setConfirm(false);setIngestConsent(false);
+    try{
+      const body=action==="INGEST"?file:action==="REVIEW"?undefined:JSON.stringify({receipt:review!.receipt,...(action==="CONFIRM_REVIEW"?{confirmReview:true}:{})});
+      const res=await fetch("/api/automation/private-deck",{method:"POST",credentials:"same-origin",cache:"no-store",redirect:"error",headers:{"Content-Type":action==="INGEST"?"application/pdf":"application/json","x-application-owner-token":ownerToken,"x-crm-document-action":action},body});
+      if(!res.ok){const error=await res.json().catch(()=>null);throw new Error(typeof error?.error==="string"?error.error:"Private document operation failed.");}
+      if(action==="READ"){
+        if(res.headers.get("content-type")?.split(";")[0]!=="application/pdf"||!review)throw new Error("Unexpected document response.");
+        const bytes=await res.arrayBuffer();
+        if(bytes.byteLength!==review.binding.bytes)throw new Error("Retrieved byte count does not match the reviewed object.");
+        const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
+        if(hash!==review.binding.sha256)throw new Error("Retrieved document digest does not match the reviewed object.");
+        const url=URL.createObjectURL(new Blob([bytes],{type:"application/pdf"}));
+        try{const link=document.createElement("a");link.href=url;link.download="BrandSprk_Investor_Teaser_V07_Outbound.pdf";document.body.appendChild(link);link.click();link.remove();}
+        finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
+        setStatus("Internal download verified by SHA-256. No investor attachment or submission authorized.");
+        return;
+      }
+      const data=await res.json();
+      if(data.verified!==true||data.externalAttachmentReady!==false||!isDocumentBinding(data.binding))throw new Error("Unverified document response.");
+      if(action==="INGEST"){
+        if(data.stored!==true)throw new Error("Storage readback not verified.");
+        setFile(null);if(picker.current)picker.current.value="";
+        setStatus("Exact approved object stored and verified. Inspect the stored identity before internal retrieval.");
+      }else if(action==="REVIEW"){
+        if(!isDocumentReceipt(data.receipt))throw new Error("Invalid review receipt.");
+        setReview({binding:data.binding,receipt:data.receipt});
+        setStatus("Stored identity verified. Review these details before confirming internal retrieval.");
+      }else{
+        if(!review||data.reviewSaved!==true||!isDocumentReceipt(data.receipt)||!sameReceipt(review.receipt,data.receipt)||!sameDocument(review.binding,data.binding))throw new Error("Review confirmation does not match the inspected object.");
+        setSaved(true);setStatus("Owner review saved. Internal download only; external attachment remains disabled.");
+      }
+    }catch(e){resetReview();setStatus(e instanceof Error?e.message:"Private document operation failed.");}
+    finally{active.current=false;setBusy(false);}
+  }
+  return <section className="rounded-lg border bg-white p-4 space-y-3 text-sm">
+    <h2 className="font-semibold">Private BrandSprk investor document</h2>
+    <p>Use only the exact approved corrected V07 outbound PDF. The server must already have its immutable identity and SHA-256 pinned. No fallback, public link, or external upload is permitted.</p>
+    <label className="block">Approved PDF <input ref={picker} type="file" accept=".pdf,application/pdf" disabled={busy||!ownerToken} onChange={e=>{setFile(e.target.files?.[0]??null);setIngestConsent(false);resetReview();setStatus("");}}/></label>
+    <label className="flex gap-2"><input type="checkbox" checked={ingestConsent} disabled={busy||!ownerToken||!file} onChange={e=>setIngestConsent(e.target.checked)}/>I authorize private CRM storage of this exact approved outbound document only.</label>
+    <div className="flex flex-wrap gap-2">
+      <button type="button" disabled={busy||!ownerToken||!file||!ingestConsent} onClick={()=>void perform("INGEST")} className="rounded border px-3 py-2 disabled:opacity-40">Ingest approved PDF</button>
+      <button type="button" disabled={busy||!ownerToken} onClick={()=>void perform("REVIEW")} className="rounded border px-3 py-2 disabled:opacity-40">Inspect stored identity</button>
+    </div>
+    {review&&<div className="space-y-2 border-t pt-2">
+      <dl className="break-all"><dt>Object identity</dt><dd>{review.binding.id}</dd><dt>Version</dt><dd>{review.binding.version}</dd><dt>SHA-256</dt><dd>{review.binding.sha256}</dd><dt>Bytes</dt><dd>{review.binding.bytes}</dd><dt>Review expires</dt><dd>{new Date(review.receipt.expiresAt).toLocaleString()}</dd></dl>
+      {!saved&&<><label className="flex gap-2"><input type="checkbox" checked={confirm} disabled={busy} onChange={e=>setConfirm(e.target.checked)}/>I confirm this exact identity for internal retrieval only, not investor transmission.</label><button type="button" disabled={busy||!confirm} onClick={()=>void perform("CONFIRM_REVIEW")} className="rounded border px-3 py-2 disabled:opacity-40">Confirm internal review</button></>}
+      {saved&&<button type="button" disabled={busy} onClick={()=>void perform("READ")} className="rounded border px-3 py-2 disabled:opacity-40">Verify and download privately</button>}
+    </div>}
+    {status&&<p role="status">{status}</p>}
+  </section>;
+}
+
 export default function KernelPilotPage(){
   const [busy,setBusy]=useState(false);
   const [result,setResult]=useState<KernelPilotResult|null>(null);
@@ -9,6 +96,7 @@ export default function KernelPilotPage(){
   const [approved,setApproved]=useState(false);
   // In-memory only: never persist the independent owner credential or include it in a URL.
   const [ownerToken,setOwnerToken]=useState("");
+  const [ownerRevision,setOwnerRevision]=useState(0);
   const [fixture,setFixture]=useState<{ok?:boolean;token?:string;expiresAt?:number;verified?:boolean;cleanup?:string;error?:string;fields?:Record<string,string>}|null>(null);
   const [answerReview,setAnswerReview]=useState<{label:string;kind:string;required:boolean;status:string;value?:string;source?:string;verifiedAt?:string}[]>([]);
   const [reviewReceipt,setReviewReceipt]=useState("");
@@ -72,10 +160,11 @@ export default function KernelPilotPage(){
     <h1 className="text-2xl font-semibold">Kernel browser connection pilot</h1>
     <p className="text-sm text-gray-600">A single, headless browser opens the public example.com test page, verifies the response and is terminated. No credentials, persistent profiles, submissions, purchases or client information are used. The browser has a 60-second inactivity timeout.</p>
     <section className="rounded-lg border bg-white p-4 space-y-2">
-      <label className="block text-sm">Application Agent owner credential<input className="block w-full rounded border p-2" type="password" autoComplete="off" spellCheck={false} value={ownerToken} onChange={e=>{setOwnerToken(e.target.value);setApproved(false);clearReview();}} disabled={busy} /></label>
+      <label className="block text-sm">Application Agent owner credential<input className="block w-full rounded border p-2" type="password" autoComplete="off" spellCheck={false} value={ownerToken} onChange={e=>{setOwnerToken(e.target.value);setOwnerRevision(v=>v+1);setApproved(false);clearReview();}} disabled={busy} /></label>
       <p className="text-xs text-gray-500">Separate from the CRM login. Kept only in this open page. All browser tasks fail closed if the deployment has no independent owner credential configured.</p>
-      <button type="button" disabled={busy||!ownerToken} onClick={()=>{setOwnerToken("");setApproved(false);clearReview();}} className="rounded border px-3 py-1 text-sm">Clear credential</button>
+      <button type="button" disabled={busy||!ownerToken} onClick={()=>{setOwnerToken("");setOwnerRevision(v=>v+1);setApproved(false);clearReview();}} className="rounded border px-3 py-1 text-sm">Clear credential</button>
     </section>
+    <PrivateDeckPanel key={ownerRevision} ownerToken={ownerToken} busy={busy} setBusy={setBusy}/>
     <section className="rounded-lg border bg-white p-4 space-y-3">
       <label className="block text-sm">Select test or application form<select className="ml-2 rounded border p-2" disabled={busy} value={target} onChange={e=>{setTarget(e.target.value as "pilot"|ApplicationTarget);setApproved(false);setResult(null);setError("");clearReview();}}><option value="pilot">Connection lifecycle test</option><option value="everywhere">Everywhere / PlacePulse (synthetic only)</option><option value="lvlup">LvlUp Ventures</option><option value="plusvc">Plus VC</option><option value="wamda">Wamda</option></select></label>
       <p className="text-sm text-gray-600">Application discovery reads visible field labels only. It never fills fields, signs in, uploads files or submits forms.</p>
