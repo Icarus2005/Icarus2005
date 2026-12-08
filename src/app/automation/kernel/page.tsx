@@ -5,7 +5,15 @@ import type { KernelPilotResult, ApplicationTarget } from "@/lib/automation/kern
 
 type DocumentBinding={id:string;version:string;sha256:string;bytes:number};
 type DocumentReceipt={id:string;digest:string;expiresAt:number;proof:string};
-type DocumentReview={binding:DocumentBinding;receipt:DocumentReceipt};
+type InternalPacket={version:1;mode:"internal-only";profile:{venture:"BRANDSPRK";name:string;website:string;targetUsd:string;source:string};attachment:DocumentBinding;route:null;externalAttachmentReady:false;submissionAuthorized:false};
+type DocumentReview={binding:DocumentBinding;receipt:DocumentReceipt;packet:InternalPacket};
+function isInternalPacket(value:unknown,binding:DocumentBinding):value is InternalPacket{
+  if(!value||typeof value!=="object")return false;
+  const p=value as InternalPacket;
+  return p.version===1&&p.mode==="internal-only"&&p.route===null&&p.externalAttachmentReady===false&&p.submissionAuthorized===false&&
+    p.profile?.venture==="BRANDSPRK"&&typeof p.profile.name==="string"&&typeof p.profile.website==="string"&&typeof p.profile.targetUsd==="string"&&typeof p.profile.source==="string"&&
+    isDocumentBinding(p.attachment)&&sameDocument(p.attachment,binding);
+}
 function isDocumentBinding(value:unknown):value is DocumentBinding{
   if(!value||typeof value!=="object")return false;
   const v=value as DocumentBinding;
@@ -61,22 +69,22 @@ function PrivateDeckPanel({ownerToken,busy,setBusy}:{ownerToken:string;busy:bool
         setFile(null);if(picker.current)picker.current.value="";
         setStatus("Exact approved object stored and verified. Inspect the stored identity before internal retrieval.");
       }else if(action==="REVIEW"){
-        if(!isDocumentReceipt(data.receipt))throw new Error("Invalid review receipt.");
-        setReview({binding:data.binding,receipt:data.receipt});
-        setStatus("Stored identity verified. Review these details before confirming internal retrieval.");
+        if(!isDocumentReceipt(data.receipt)||!isInternalPacket(data.packet,data.binding))throw new Error("Invalid internal packet or review receipt.");
+        setReview({binding:data.binding,receipt:data.receipt,packet:data.packet});
+        setStatus("Stored identity and canonical CRM facts verified. Review the complete internal packet before confirming retrieval.");
       }else if(action==="RESUME_REVIEW"){
-        if(data.reviewSaved!==true||!isDocumentReceipt(data.receipt))throw new Error("No verified saved review.");
-        setReview({binding:data.binding,receipt:data.receipt});setSaved(true);
+        if(data.reviewSaved!==true||!isDocumentReceipt(data.receipt)||!isInternalPacket(data.packet,data.binding))throw new Error("No verified saved packet review.");
+        setReview({binding:data.binding,receipt:data.receipt,packet:data.packet});setSaved(true);
         setStatus("Confirmed internal review restored with its original deadline. External attachment remains disabled.");
       }else{
-        if(!review||data.reviewSaved!==true||!isDocumentReceipt(data.receipt)||!sameReceipt(review.receipt,data.receipt)||!sameDocument(review.binding,data.binding))throw new Error("Review confirmation does not match the inspected object.");
+        if(!review||data.reviewSaved!==true||!isDocumentReceipt(data.receipt)||!sameReceipt(review.receipt,data.receipt)||!sameDocument(review.binding,data.binding)||!isInternalPacket(data.packet,data.binding)||JSON.stringify(data.packet)!==JSON.stringify(review.packet))throw new Error("Review confirmation does not match the inspected packet.");
         setSaved(true);setStatus("Owner review saved. Internal download only; external attachment remains disabled.");
       }
     }catch(e){resetReview();setStatus(e instanceof Error?e.message:"Private document operation failed.");}
     finally{active.current=false;setBusy(false);}
   }
   return <section className="rounded-lg border bg-white p-4 space-y-3 text-sm">
-    <h2 className="font-semibold">Private BrandSprk investor document</h2>
+    <h2 className="font-semibold">Private BrandSprk application packet</h2>
     <p>Use only the exact approved corrected V07 outbound PDF. The server must already have its immutable identity and SHA-256 pinned. No fallback, public link, or external upload is permitted.</p>
     <label className="block">Approved PDF <input ref={picker} type="file" accept=".pdf,application/pdf" disabled={busy||!ownerToken} onChange={e=>{setFile(e.target.files?.[0]??null);setIngestConsent(false);resetReview();setStatus("");}}/></label>
     <label className="flex gap-2"><input type="checkbox" checked={ingestConsent} disabled={busy||!ownerToken||!file} onChange={e=>setIngestConsent(e.target.checked)}/>I authorize private CRM storage of this exact approved outbound document only.</label>
@@ -86,8 +94,9 @@ function PrivateDeckPanel({ownerToken,busy,setBusy}:{ownerToken:string;busy:bool
       <button type="button" disabled={busy||!ownerToken} onClick={()=>void perform("RESUME_REVIEW")} className="rounded border px-3 py-2 disabled:opacity-40">Resume confirmed document review</button>
     </div>
     {review&&<div className="space-y-2 border-t pt-2">
-      <dl className="break-all"><dt>Object identity</dt><dd>{review.binding.id}</dd><dt>Version</dt><dd>{review.binding.version}</dd><dt>SHA-256</dt><dd>{review.binding.sha256}</dd><dt>Bytes</dt><dd>{review.binding.bytes}</dd><dt>Review expires</dt><dd>{new Date(review.receipt.expiresAt).toLocaleString()}</dd></dl>
-      {!saved&&<><label className="flex gap-2"><input type="checkbox" checked={confirm} disabled={busy} onChange={e=>setConfirm(e.target.checked)}/>I confirm this exact identity for internal retrieval only, not investor transmission.</label><button type="button" disabled={busy||!confirm} onClick={()=>void perform("CONFIRM_REVIEW")} className="rounded border px-3 py-2 disabled:opacity-40">Confirm internal review</button></>}
+      <h3 className="font-semibold">Internal preparation only (no investor route selected)</h3>
+      <dl className="break-all"><dt>Venture</dt><dd>{review.packet.profile.name}</dd><dt>Website</dt><dd>{review.packet.profile.website}</dd><dt>Target (USD)</dt><dd>{review.packet.profile.targetUsd}</dd><dt>Fact provenance</dt><dd>{review.packet.profile.source}</dd><dt>Object identity</dt><dd>{review.binding.id}</dd><dt>Version</dt><dd>{review.binding.version}</dd><dt>SHA-256</dt><dd>{review.binding.sha256}</dd><dt>Bytes</dt><dd>{review.binding.bytes}</dd><dt>Review expires</dt><dd>{new Date(review.receipt.expiresAt).toLocaleString()}</dd></dl>
+      {!saved&&<><label className="flex gap-2"><input type="checkbox" checked={confirm} disabled={busy} onChange={e=>setConfirm(e.target.checked)}/>I confirm these current CRM facts and this exact attachment for internal preparation and retrieval only, not investor transmission.</label><button type="button" disabled={busy||!confirm} onClick={()=>void perform("CONFIRM_REVIEW")} className="rounded border px-3 py-2 disabled:opacity-40">Confirm internal review</button></>}
       {saved&&<button type="button" disabled={busy} onClick={()=>void perform("READ")} className="rounded border px-3 py-2 disabled:opacity-40">Verify and download privately</button>}
     </div>}
     {status&&<p role="status">{status}</p>}
