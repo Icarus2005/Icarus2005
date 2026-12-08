@@ -17,6 +17,7 @@ function fixture(){
   const decks=new Map<string,any>(),reviews=new Map<string,any>();
   const model=(records:Map<string,any>)=>({
     findUnique:async({where}:{where:{id:string}})=>records.get(where.id)??null,
+    findFirst:async({where}:{where:{target:string;venture:string;digest:string;expiresAt:{gt:Date}}})=>[...records.values()].filter(r=>r.target===where.target&&r.venture===where.venture&&r.digest===where.digest&&r.expiresAt>where.expiresAt.gt).sort((a,b)=>b.expiresAt.getTime()-a.expiresAt.getTime())[0]??null,
     upsert:async({where,create}:{where:{id:string};create:any})=>{if(!records.has(where.id))records.set(where.id,create);return records.get(where.id);}
   });
   const prisma={privateInvestorDeck:model(decks),applicationReview:model(reviews)};
@@ -69,4 +70,31 @@ test("review rejects altered receipt, expired receipt and newly pinned same-labe
   }
   f.env.CRM_BRANDSPRK_OUTBOUND_APPROVAL=JSON.stringify({...f.binding,id:"synthetic-deck-object-2"});
   assert.equal((await f.call("READ",JSON.stringify({receipt}))).status,409);
+});
+
+ test("resume restores only confirmed current owner review without extending validity",async()=>{
+  const f=fixture();
+  assert.equal((await f.call("INGEST",f.pdf)).status,200);
+  const {receipt}=await (await f.call("REVIEW")).json();
+  assert.equal((await f.call("RESUME_REVIEW")).status,409);
+  assert.equal((await f.call("CONFIRM_REVIEW",JSON.stringify({receipt,confirmReview:true}))).status,200);
+  assert.equal((await f.call("RESUME_REVIEW",undefined,{"x-application-owner-token":"invalid"})).status,403);
+  assert.equal((await f.call("RESUME_REVIEW",undefined,{origin:"https://example.test"})).status,403);
+  const result=await f.call("RESUME_REVIEW");
+  assert.equal(result.status,200);
+  const resumed=await result.json();
+  assert.deepEqual(resumed.receipt,receipt);
+  assert.deepEqual(resumed.binding,f.binding);
+  assert.equal(resumed.reviewSaved,true);
+  assert.equal(resumed.externalAttachmentReady,false);
+  assert.equal(f.reviews.size,1);
+  assert.equal(await (await f.call("READ",JSON.stringify({receipt:resumed.receipt}))).text(),f.pdf);
+  const saved=f.reviews.get(receipt.id);
+  f.reviews.set(receipt.id,{...saved,ciphertext:"0".repeat(64)});
+  assert.equal((await f.call("RESUME_REVIEW")).status,409);
+  f.reviews.set(receipt.id,{...saved,expiresAt:new Date(Date.now()-1)});
+  assert.equal((await f.call("RESUME_REVIEW")).status,409);
+  f.reviews.set(receipt.id,saved);
+  f.env.CRM_BRANDSPRK_OUTBOUND_APPROVAL=JSON.stringify({...f.binding,id:"synthetic-deck-object-2"});
+  assert.equal((await f.call("RESUME_REVIEW")).status,409);
 });
