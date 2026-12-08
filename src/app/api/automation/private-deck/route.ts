@@ -1,7 +1,7 @@
 import {NextRequest,NextResponse} from "next/server";
 import {createHash,createHmac,randomBytes,timingSafeEqual} from "node:crypto";
 import {prisma} from "@/lib/prisma";
-import {pilotAuthorized,applicationOwnerAuthorized} from "@/lib/automation/kernelPilot";
+import {PILOT_ORIGIN,pilotAuthorized,applicationOwnerAuthorized} from "@/lib/automation/kernelPilot";
 import {parseDeckApproval,sealDeck,openDeck,boundedBody,type PrivateDeck,type DeckBinding} from "@/lib/automation/privateDeck";
 
 import {canonicalProfile} from "@/lib/automation/applicationReview";
@@ -36,6 +36,10 @@ function verifiedReceipt(raw:unknown,approval:DeckBinding,secret:string,now:numb
 }
 
 export async function POST(req:NextRequest){
+  // A caller-supplied Origin is not proof of the deployment receiving the request.
+  // Preview/shared databases must not accept production-only owner operations.
+  if(new URL(req.url).origin!==PILOT_ORIGIN || (process.env.CONTEXT && process.env.CONTEXT!=="production"))
+    return json({error:"Production deployment required."},403);
   const secret=process.env.CRM_APPLICATION_OWNER_TOKEN;
   if(!pilotAuthorized(req.headers.get("authorization"),req.headers.get("origin"),process.env.CRM_ACCESS_PASSWORD)||
      !applicationOwnerAuthorized(req.headers.get("x-application-owner-token"),secret,process.env.CRM_ACCESS_PASSWORD)||

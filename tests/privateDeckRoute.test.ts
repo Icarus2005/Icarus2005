@@ -14,7 +14,7 @@ function fixture(){
   const bytes=Buffer.from(pdf);
   const binding={id:"synthetic-deck-object-1",version:"BrandSprk-V07-outbound",sha256:crypto.createHash("sha256").update(bytes).digest("hex"),bytes:bytes.length};
   const owner="synthetic_owner_token_only_0123456789",shared="synthetic-shared-password";
-  const env={CRM_APPLICATION_OWNER_TOKEN:owner,CRM_ACCESS_PASSWORD:shared,CRM_BRANDSPRK_OUTBOUND_APPROVAL:JSON.stringify(binding)};
+  const env={CONTEXT:"production",CRM_APPLICATION_OWNER_TOKEN:owner,CRM_ACCESS_PASSWORD:shared,CRM_BRANDSPRK_OUTBOUND_APPROVAL:JSON.stringify(binding)};
   const decks=new Map<string,any>(),reviews=new Map<string,any>();
   const profile={...applicationReview.canonicalProfile("BRANDSPRK")};
   const model=(records:Map<string,any>)=>({
@@ -31,8 +31,8 @@ function fixture(){
   const modules:Record<string,unknown>={"next/server":{NextResponse},"node:crypto":crypto,"@/lib/prisma":{prisma},"@/lib/automation/kernelPilot":kernelPilot,"@/lib/automation/privateDeck":privateDeck,"@/lib/automation/applicationReview":{canonicalProfile:()=>({...profile})}};
   const exports:Record<string,any>={};
   new Function("require","exports","process",compiled)((name:string)=>{if(!(name in modules))throw Error("Unexpected dependency: "+name);return modules[name];},exports,{env});
-  async function call(action:string,body?:string,override:Record<string,string>={}){
-    return exports.POST(new Request(kernelPilot.PILOT_ORIGIN+"/api/automation/private-deck",{method:"POST",headers:{
+  async function call(action:string,body?:string,override:Record<string,string>={},requestOrigin=kernelPilot.PILOT_ORIGIN){
+    return exports.POST(new Request(requestOrigin+"/api/automation/private-deck",{method:"POST",headers:{
       authorization:"Basic "+Buffer.from("crm:"+shared).toString("base64"),origin:kernelPilot.PILOT_ORIGIN,
       "sec-fetch-site":"same-origin","x-application-owner-token":owner,"x-crm-document-action":action,
       "content-type":action==="INGEST"?"application/pdf":"application/json",...override},body}));
@@ -126,4 +126,11 @@ test("internal packet binds current canonical facts to exact private attachment;
   assert.notEqual(current.receipt.digest,draft.receipt.digest);
   assert.equal((await f.call("READ",JSON.stringify({receipt:current.receipt}))).status,409);
   assert.equal(f.reviews.size,1);
+});
+
+test("private deck refuses production-origin spoofing against preview URL or deploy context",async()=>{
+ const f=fixture();
+ assert.equal((await f.call("INGEST",f.pdf,{},"https://deploy-preview-19--arqonecrm.netlify.app")).status,403);
+ f.env.CONTEXT="deploy-preview";assert.equal((await f.call("INGEST",f.pdf)).status,403);
+ assert.equal(f.decks.size,0);assert.equal(f.reviews.size,0);
 });

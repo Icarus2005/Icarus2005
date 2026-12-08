@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { boundedBody } from "@/lib/automation/privateDeck";
-import { pilotAuthorized, applicationOwnerAuthorized, runKernelPilot, isApplicationTarget, type ApplicationTarget } from "@/lib/automation/kernelPilot";
+import { PILOT_ORIGIN, pilotAuthorized, applicationOwnerAuthorized, runKernelPilot, isApplicationTarget, type ApplicationTarget } from "@/lib/automation/kernelPilot";
 
 import { startFixture, finishFixture, planPlacePulse, sealDiscoveryReview, openDiscoveryReview } from "@/lib/automation/applicationFixture";
 
@@ -13,6 +13,10 @@ export const maxDuration = 30;
 const json = (value: unknown, status=200) => NextResponse.json(value,{status,headers:{"Cache-Control":"no-store"}});
 
 export async function POST(req: NextRequest) {
+  // A caller-supplied Origin is not proof of the deployment receiving the request.
+  // Preview/shared databases must not accept production-only owner operations.
+  if(new URL(req.url).origin!==PILOT_ORIGIN || (process.env.CONTEXT && process.env.CONTEXT!=="production"))
+    return json({error:"Production deployment required."},403);
   // Fail closed even if the existing CRM middleware is disabled or bypassed.
   if (!pilotAuthorized(req.headers.get("authorization"), req.headers.get("origin"), process.env.CRM_ACCESS_PASSWORD))
     return json({error:"Authorized production CRM session required."},403);
@@ -35,6 +39,9 @@ export async function POST(req: NextRequest) {
     try {payload=JSON.parse(input);} catch {return json({error:"Invalid pilot request."},400);}
     if(!payload || typeof payload!=="object" || Array.isArray(payload) || payload.approved!==true) return json({error:"Explicit approval is required for each browser action."},400);
     delete payload.approved;
+    // Verify runtime owner authentication without a database or provider call.
+    if(payload.action==="CHECK_OWNER_AUTH" && Object.keys(payload).length===1)
+      return json({authorized:true,productionOnly:true,providerCalled:false,databaseCalled:false});
     // No real browser discovery for the unverified venture/route combination.
     if(payload.action==="DISCOVER_FORM" && payload.target==="everywhere")return json({error:"Real route unverified. Use synthetic review only."},409);
     if(payload.action==="PREPARE_SYNTHETIC_REVIEW"){
