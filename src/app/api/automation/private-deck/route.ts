@@ -4,16 +4,25 @@ import {prisma} from "@/lib/prisma";
 import {pilotAuthorized,applicationOwnerAuthorized} from "@/lib/automation/kernelPilot";
 import {parseDeckApproval,sealDeck,openDeck,boundedBody,type PrivateDeck,type DeckBinding} from "@/lib/automation/privateDeck";
 
+import {canonicalProfile} from "@/lib/automation/applicationReview";
+
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
 const json=(data:unknown,status=200)=>NextResponse.json(data,{status,headers:{"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
 
 // Internal document review only: not an external attachment or submission approval.
-const REVIEW_TARGET="private-deck";
+const REVIEW_TARGET="brandsprk-internal-packet";
 const REVIEW_VENTURE="BRANDSPRK";
 const REVIEW_TTL=15*60_000;
-const bindingDigest=(binding:DeckBinding)=>createHash("sha256").update(JSON.stringify([binding.id,binding.version,binding.sha256,binding.bytes])).digest("hex");
-const reviewProof=(id:string,digest:string,expiresAt:number,secret:string)=>createHmac("sha256",secret).update(JSON.stringify(["arqone-private-deck-review-v1",REVIEW_TARGET,REVIEW_VENTURE,id,digest,expiresAt])).digest("hex");
+// This is an internal preparation packet, not a real investor form or an
+// approved external route. The canonical CRM facts and immutable attachment
+// identity are reviewed together. Changes to either invalidate prior review.
+const packetFor=(binding:DeckBinding)=>({
+  version:1,mode:"internal-only",profile:canonicalProfile("BRANDSPRK"),
+  attachment:binding,route:null,externalAttachmentReady:false,submissionAuthorized:false
+});
+const bindingDigest=(binding:DeckBinding)=>createHash("sha256").update(JSON.stringify(packetFor(binding))).digest("hex");
+const reviewProof=(id:string,digest:string,expiresAt:number,secret:string)=>createHmac("sha256",secret).update(JSON.stringify(["arqone-internal-packet-review-v1",REVIEW_TARGET,REVIEW_VENTURE,id,digest,expiresAt])).digest("hex");
 function verifiedReceipt(raw:unknown,approval:DeckBinding,secret:string,now:number){
   if(!raw||typeof raw!=="object"||Array.isArray(raw))return null;
   const p=raw as Record<string,unknown>;
@@ -61,7 +70,7 @@ export async function POST(req:NextRequest){
       const receipt=review&&verifiedReceipt({id:review.id,digest:review.digest,expiresAt:review.expiresAt.getTime(),proof:review.ciphertext},approval,secret!,Date.now());
       if(!review||review.target!==REVIEW_TARGET||review.venture!==REVIEW_VENTURE||!receipt)
         return json({error:"No current confirmed owner document review."},409);
-      return json({binding:approval,receipt,verified:true,reviewSaved:true,externalAttachmentReady:false});
+      return json({binding:approval,packet:packetFor(approval),receipt,verified:true,reviewSaved:true,externalAttachmentReady:false});
     }
     if(action==="REVIEW"){
       const record=await prisma.privateInvestorDeck.findUnique({where:{id:approval.id}});
@@ -69,7 +78,7 @@ export async function POST(req:NextRequest){
       // A short-lived, signed challenge binds the owner review to these exact verified bytes.
       const id=randomBytes(16).toString("hex"),digest=bindingDigest(approval),expiresAt=Date.now()+REVIEW_TTL;
       const receipt={id,digest,expiresAt,proof:reviewProof(id,digest,expiresAt,secret!)};
-      return json({binding:approval,receipt,verified:true,externalAttachmentReady:false});
+      return json({binding:approval,packet:packetFor(approval),receipt,verified:true,externalAttachmentReady:false});
     }
     if(action==="CONFIRM_REVIEW"||action==="READ"){
       const input=await boundedBody(req.body,2000);
@@ -94,7 +103,7 @@ export async function POST(req:NextRequest){
         review.digest!==receipt.digest||review.ciphertext!==receipt.proof||
         review.expiresAt.getTime()!==receipt.expiresAt||review.expiresAt.getTime()<=Date.now())
         return json({error:"No current confirmed owner document review."},409);
-      if(confirming)return json({binding:approval,receipt,verified:true,reviewSaved:true,externalAttachmentReady:false});
+      if(confirming)return json({binding:approval,packet:packetFor(approval),receipt,verified:true,reviewSaved:true,externalAttachmentReady:false});
       return new NextResponse(new Uint8Array(bytes),{headers:{"Content-Type":"application/pdf","Content-Disposition":"attachment; filename=\"BrandSprk_Investor_Teaser_V07_Outbound.pdf\"","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
     }
     return json({error:"Unsupported document operation."},400);
