@@ -5,6 +5,7 @@ import * as crypto from "node:crypto";
 import ts from "typescript";
 import * as privateDeck from "../src/lib/automation/privateDeck";
 import * as kernelPilot from "../src/lib/automation/kernelPilot";
+import * as applicationReview from "../src/lib/automation/applicationReview";
 
 // Exercise the actual route with in-memory Prisma and Web API doubles. No production
 // credentials, database, investor bytes, browser or network are involved.
@@ -15,6 +16,7 @@ function fixture(){
   const owner="synthetic_owner_token_only_0123456789",shared="synthetic-shared-password";
   const env={CRM_APPLICATION_OWNER_TOKEN:owner,CRM_ACCESS_PASSWORD:shared,CRM_BRANDSPRK_OUTBOUND_APPROVAL:JSON.stringify(binding)};
   const decks=new Map<string,any>(),reviews=new Map<string,any>();
+  const profile={...applicationReview.canonicalProfile("BRANDSPRK")};
   const model=(records:Map<string,any>)=>({
     findUnique:async({where}:{where:{id:string}})=>records.get(where.id)??null,
     findFirst:async({where}:{where:{target:string;venture:string;digest:string;expiresAt:{gt:Date}}})=>[...records.values()].filter(r=>r.target===where.target&&r.venture===where.venture&&r.digest===where.digest&&r.expiresAt>where.expiresAt.gt).sort((a,b)=>b.expiresAt.getTime()-a.expiresAt.getTime())[0]??null,
@@ -26,7 +28,7 @@ function fixture(){
   }
   const source=readFileSync("src/app/api/automation/private-deck/route.ts","utf8");
   const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
-  const modules:Record<string,unknown>={"next/server":{NextResponse},"node:crypto":crypto,"@/lib/prisma":{prisma},"@/lib/automation/kernelPilot":kernelPilot,"@/lib/automation/privateDeck":privateDeck};
+  const modules:Record<string,unknown>={"next/server":{NextResponse},"node:crypto":crypto,"@/lib/prisma":{prisma},"@/lib/automation/kernelPilot":kernelPilot,"@/lib/automation/privateDeck":privateDeck,"@/lib/automation/applicationReview":{canonicalProfile:()=>({...profile})}};
   const exports:Record<string,any>={};
   new Function("require","exports","process",compiled)((name:string)=>{if(!(name in modules))throw Error("Unexpected dependency: "+name);return modules[name];},exports,{env});
   async function call(action:string,body?:string,override:Record<string,string>={}){
@@ -35,7 +37,7 @@ function fixture(){
       "sec-fetch-site":"same-origin","x-application-owner-token":owner,"x-crm-document-action":action,
       "content-type":action==="INGEST"?"application/pdf":"application/json",...override},body}));
   }
-  return {pdf,binding,env,decks,reviews,call};
+  return {pdf,binding,env,decks,reviews,call,profile};
 }
 test("document retrieval requires explicit persisted review and reverified immutable bytes",async()=>{
   const f=fixture();
@@ -97,4 +99,31 @@ test("review rejects altered receipt, expired receipt and newly pinned same-labe
   f.reviews.set(receipt.id,saved);
   f.env.CRM_BRANDSPRK_OUTBOUND_APPROVAL=JSON.stringify({...f.binding,id:"synthetic-deck-object-2"});
   assert.equal((await f.call("RESUME_REVIEW")).status,409);
+});
+
+test("internal packet binds current canonical facts to exact private attachment; changed facts invalidate saved confirmation",async()=>{
+  const f=fixture();
+  assert.equal((await f.call("INGEST",f.pdf)).status,200);
+  const draft=await (await f.call("REVIEW")).json();
+  assert.deepEqual(draft.packet.profile,applicationReview.canonicalProfile("BRANDSPRK"));
+  assert.deepEqual(draft.packet.attachment,f.binding);
+  assert.equal(draft.packet.mode,"internal-only");
+  assert.equal(draft.packet.route,null);
+  assert.equal(draft.packet.externalAttachmentReady,false);
+  assert.equal(draft.packet.submissionAuthorized,false);
+  const confirm=JSON.stringify({receipt:draft.receipt,confirmReview:true});
+  const saved=await (await f.call("CONFIRM_REVIEW",confirm)).json();
+  assert.deepEqual(saved.packet,draft.packet);
+  assert.equal(saved.reviewSaved,true);
+  const resumed=await (await f.call("RESUME_REVIEW")).json();
+  assert.deepEqual(resumed.packet,draft.packet);
+  assert.equal((await f.call("READ",JSON.stringify({receipt:resumed.receipt}))).status,200);
+  f.profile.targetUsd="1";
+  assert.equal((await f.call("CONFIRM_REVIEW",confirm)).status,409);
+  assert.equal((await f.call("RESUME_REVIEW")).status,409);
+  assert.equal((await f.call("READ",JSON.stringify({receipt:resumed.receipt}))).status,409);
+  const current=await (await f.call("REVIEW")).json();
+  assert.notEqual(current.receipt.digest,draft.receipt.digest);
+  assert.equal((await f.call("READ",JSON.stringify({receipt:current.receipt}))).status,409);
+  assert.equal(f.reviews.size,1);
 });
