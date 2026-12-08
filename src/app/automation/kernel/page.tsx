@@ -29,17 +29,17 @@ function PrivateDeckPanel({ownerToken,busy,setBusy}:{ownerToken:string;busy:bool
   const active=useRef(false);
   const picker=useRef<HTMLInputElement>(null);
   function resetReview(){setReview(null);setConfirm(false);setSaved(false);}
-  async function perform(action:"INGEST"|"REVIEW"|"CONFIRM_REVIEW"|"READ"){
+  async function perform(action:"INGEST"|"REVIEW"|"RESUME_REVIEW"|"CONFIRM_REVIEW"|"READ"){
     if(active.current||busy||!ownerToken)return;
     if(action==="INGEST"&&(!file||!ingestConsent||file.size<8||file.size>2_000_000||!file.name.toLowerCase().endsWith(".pdf")))return;
     if((action==="CONFIRM_REVIEW"||action==="READ")&&(!review||review.receipt.expiresAt<=Date.now())){resetReview();setStatus("Review expired. Inspect the approved object again.");return;}
     if(action==="CONFIRM_REVIEW"&&!confirm)return;
     if(action==="READ"&&!saved)return;
     active.current=true;setBusy(true);setStatus("");
-    if(action==="INGEST"||action==="REVIEW")resetReview();
+    if(action==="INGEST"||action==="REVIEW"||action==="RESUME_REVIEW")resetReview();
     setConfirm(false);setIngestConsent(false);
     try{
-      const body=action==="INGEST"?file:action==="REVIEW"?undefined:JSON.stringify({receipt:review!.receipt,...(action==="CONFIRM_REVIEW"?{confirmReview:true}:{})});
+      const body=action==="INGEST"?file:(action==="REVIEW"||action==="RESUME_REVIEW")?undefined:JSON.stringify({receipt:review!.receipt,...(action==="CONFIRM_REVIEW"?{confirmReview:true}:{})});
       const res=await fetch("/api/automation/private-deck",{method:"POST",credentials:"same-origin",cache:"no-store",redirect:"error",headers:{"Content-Type":action==="INGEST"?"application/pdf":"application/json","x-application-owner-token":ownerToken,"x-crm-document-action":action},body});
       if(!res.ok){const error=await res.json().catch(()=>null);throw new Error(typeof error?.error==="string"?error.error:"Private document operation failed.");}
       if(action==="READ"){
@@ -64,6 +64,10 @@ function PrivateDeckPanel({ownerToken,busy,setBusy}:{ownerToken:string;busy:bool
         if(!isDocumentReceipt(data.receipt))throw new Error("Invalid review receipt.");
         setReview({binding:data.binding,receipt:data.receipt});
         setStatus("Stored identity verified. Review these details before confirming internal retrieval.");
+      }else if(action==="RESUME_REVIEW"){
+        if(data.reviewSaved!==true||!isDocumentReceipt(data.receipt))throw new Error("No verified saved review.");
+        setReview({binding:data.binding,receipt:data.receipt});setSaved(true);
+        setStatus("Confirmed internal review restored with its original deadline. External attachment remains disabled.");
       }else{
         if(!review||data.reviewSaved!==true||!isDocumentReceipt(data.receipt)||!sameReceipt(review.receipt,data.receipt)||!sameDocument(review.binding,data.binding))throw new Error("Review confirmation does not match the inspected object.");
         setSaved(true);setStatus("Owner review saved. Internal download only; external attachment remains disabled.");
@@ -79,6 +83,7 @@ function PrivateDeckPanel({ownerToken,busy,setBusy}:{ownerToken:string;busy:bool
     <div className="flex flex-wrap gap-2">
       <button type="button" disabled={busy||!ownerToken||!file||!ingestConsent} onClick={()=>void perform("INGEST")} className="rounded border px-3 py-2 disabled:opacity-40">Ingest approved PDF</button>
       <button type="button" disabled={busy||!ownerToken} onClick={()=>void perform("REVIEW")} className="rounded border px-3 py-2 disabled:opacity-40">Inspect stored identity</button>
+      <button type="button" disabled={busy||!ownerToken} onClick={()=>void perform("RESUME_REVIEW")} className="rounded border px-3 py-2 disabled:opacity-40">Resume confirmed document review</button>
     </div>
     {review&&<div className="space-y-2 border-t pt-2">
       <dl className="break-all"><dt>Object identity</dt><dd>{review.binding.id}</dd><dt>Version</dt><dd>{review.binding.version}</dd><dt>SHA-256</dt><dd>{review.binding.sha256}</dd><dt>Bytes</dt><dd>{review.binding.bytes}</dd><dt>Review expires</dt><dd>{new Date(review.receipt.expiresAt).toLocaleString()}</dd></dl>
