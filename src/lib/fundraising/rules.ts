@@ -84,3 +84,12 @@ export function money(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 999999999999.99 || Math.abs(value * 100 - Math.round(value * 100)) > 0.001) throw new Error("USD amounts must be non-negative numbers with at most two decimal places.");
   return value;
 }
+
+/** Block known superseded BrandSprk asks from new outbound messages.
+ * Historical evidence is not rewritten. This is a narrow guard, not full fact validation.
+ */
+export function hasSupersededBrandSprkAsk(roundKey: string, subject: string, body: string): boolean {
+  if (roundKey !== ROUND_KEY) return false;
+  const text = (subject + "\n" + body).normalize("NFKC");
+  return /(?:\$\s*|(?:\bUSD|\bUS\$)\s*)(?:300(?:[,\s]000|000)(?:\.00)?(?!\d|[,.]\d)|300\s*k\b)|\b(?:300(?:[,\s]000|000)(?:\.00)?(?!\d|[,.]\d)|300\s*k\b)\s*(?:USD|US dollars)\b/i.test(text);
+}
