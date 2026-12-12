@@ -4,6 +4,7 @@ import Link from "next/link";
 import { TriangleAlert as AlertTriangle, ArrowRight, CalendarDays, CheckCircle2, CircleAlert, Clock3 } from "lucide-react";
 import ProductSelector from "@/components/ProductSelector";
 import ProductBadge from "@/components/ProductBadge";
+import InvestorCommandCentre from "./InvestorCommandCentre";
 import {
   dashboardViewHref,
   getDailyActionDashboard,
@@ -231,6 +232,7 @@ export default async function DashboardPage({
       </header>
 
       <div className="mt-5"><ProductSelector /></div>
+      <InvestorCommandCentre />
 
       <div className="mt-6 grid grid-cols-1 gap-6 xl:grid-cols-3">
         <section className="card p-4 md:p-5" aria-labelledby="today-heading">
@@ -294,7 +296,7 @@ export default async function DashboardPage({
         <div className="mb-4 flex items-end justify-between gap-4">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.14em] text-gray-400">Commercial context</p>
-            <h2 id="pipeline-heading" className="mt-1 text-lg font-bold text-gray-900">Pipeline snapshot</h2>
+            <h2 id="pipeline-heading" className="mt-1 text-lg font-bold text-gray-900">Commercial pipeline</h2>
           </div>
           <Link href={`/opportunities${productQuery}`} className="text-xs font-medium text-brand-600 hover:underline">Open Opportunities</Link>
         </div>

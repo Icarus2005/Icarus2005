@@ -8,7 +8,7 @@
 
 export const IMPORT_COLUMNS = {
   accounts: ["name", "country", "sector", "industry", "size", "tier", "ownerEmail", "website", "description"],
-  contacts: ["firstName", "lastName", "accountName", "email", "phone", "title", "role"],
+  contacts: ["firstName", "lastName", "accountName", "email", "phone", "title", "role", "sourceType", "sourceDetail"],
   leads: [
     "name",
     "company",
@@ -33,6 +33,7 @@ export const IMPORT_COLUMNS = {
     "accountName",
     "product",
     "stage",
+    "type",
     "value",
     "probability",
     "markets",

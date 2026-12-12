@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { prisma } from "../src/lib/prisma";
 import { actualDate, followupDate, money, parseImport, parseRoundKey, fundraisingRound } from "../src/lib/fundraising/rules";
-import { importProspects, logEvent, reconcileDelivery, sendFundraisingEmail, updateProspect } from "../src/lib/fundraising/service";
+import { applyBrandSprkCorrection, importProspects, logEvent, previewBrandSprkCorrection, reconcileDelivery, reconcileInvestorHistory, sendFundraisingEmail, updateProspect } from "../src/lib/fundraising/service";
 import type { EmailProvider } from "../src/lib/email/provider";
 
 const row = (sourceKey = randomUUID()) => ({ sourceKey, name: "Synthetic Investor", routeType: "Direct fund", priority: "Now", status: "NOT_STARTED", sourceStatus: "Not started", nextAction: "Review fit", notes: "Synthetic test only", evidence: "Fixture", source: "Synthetic fixture", drafts: [{ id: "TEST", subject: "Introduction", body: "Synthetic fundraising draft.", channel: "Email", condition: "Review first" }] });
@@ -57,6 +57,50 @@ describe("fundraising workflow against disposable Postgres", { skip: !safeDb }, 
     await prisma.fundraisingProspect.deleteMany({ where: { id: { in:ids } } });
     await prisma.account.deleteMany({ where: { id: { in:accountIds } } });
     await prisma.$disconnect();
+  });
+  test("draft correction preserves recorded copy, rejects stale previews, and stays in BrandSprk", async () => {
+    const p = await make();
+    const old = { id: "D1", subject: "Pre-seed round", body: "Raising USD 300k.", channel: "Email", condition: "Review" };
+    const recorded = { ...old, id: "D2", body: "Past outreach for $300,000." };
+    await prisma.fundraisingProspect.update({ where: { id: p.id }, data: { drafts: [old, recorded] } });
+    const sent = await logEvent(p.id, event({ subject: recorded.subject, body: recorded.body }));
+    const other = row();
+    await importProspects([{ ...other, drafts: [old] }], false, "placepulse-preseed-2026");
+    const place = await prisma.fundraisingProspect.findFirstOrThrow({ where: { sourceKey: other.sourceKey } });
+    ids.push(place.id);
+    const preview = await previewBrandSprkCorrection();
+    const proposed = preview.find(r => r.id === p.id)!;
+    assert.equal(proposed.changes.find(change => change.before.id === "D2")?.blocked, true);
+    assert.equal(preview.some(r => r.id === place.id), false);
+    const selection = { id: p.id, version: proposed.version, draftIds: ["D1"] };
+    await assert.rejects(applyBrandSprkCorrection([{ ...selection, draftIds: ["D1", "D2"] }]), /no longer eligible/);
+    assert.deepEqual(await applyBrandSprkCorrection([selection]), { count: 1 });
+    await assert.rejects(applyBrandSprkCorrection([selection]), /stale/);
+    const drafts = (await prisma.fundraisingProspect.findUniqueOrThrow({ where: { id: p.id } })).drafts as typeof old[];
+    assert.match(drafts[0].body, /\$750,000[\s\S]*18 months/);
+    assert.match(drafts[0].subject, /First Institutional Round/);
+    assert.deepEqual(drafts[1], recorded);
+    assert.equal((await prisma.activity.findUniqueOrThrow({ where: { id: sent.id } })).notes, recorded.body);
+  });
+
+  test("evidence reconciliation creates an independent warm route and prevents duplicate application logging", async () => {
+    const historical = await make(true);
+    const data = { roundKey: historical.roundKey, reference: randomUUID(), evidence: "Synthetic source", at: "2026-11-17T08:00:00Z" };
+    await reconcileInvestorHistory({ ...data, event: "REJECTION", id: historical.id });
+    const warm = { ...data, event: "WARM_INBOUND", name: "Synthetic separate investor contact" };
+    const inbound = await reconcileInvestorHistory(warm);
+    ids.push(inbound.id);
+    assert.notEqual(inbound.id, historical.id);
+    assert.equal((await reconcileInvestorHistory(warm)).replay, true);
+    assert.equal((await prisma.fundraisingProspect.findUniqueOrThrow({ where: { id: historical.id } })).status, "REJECTED");
+    const candidate = await make(true);
+    const application = { ...data, event: "APPLICATION_SUBMITTED", id: candidate.id };
+    await assert.rejects(reconcileInvestorHistory({ ...application, roundKey: "placepulse-preseed-2026" }), /another venture/);
+    await reconcileInvestorHistory(application);
+    await assert.rejects(reconcileInvestorHistory({ ...application, reference: randomUUID() }), /already recorded/);
+    const provider = fake();
+    await assert.rejects(sendFundraisingEmail(candidate.id, send(candidate.contact!.email!), provider), /original submission thread/);
+    assert.equal(provider.calls, 0);
   });
   test("reviewed batch checks draft freshness, same-account history and daily delivery attempt limit", async () => {
     const draft = { id: "BATCH", subject: "Synthetic intro", body: "Synthetic introduction https://www.brandsprk.io/invest", channel: "Email", condition: "Check history" };

@@ -32,6 +32,9 @@ test("fresh introduction template keeps venture facts and briefing links separat
   assert.ok(!brand.body.includes("placepulse.io"));
   assert.ok(place.body.includes("$1,500,000") && place.body.includes("https://www.placepulse.io/invest"));
   assert.ok(!place.body.includes("brandsprk.io"));
-  assert.match(brand.body, /live in beta/);
-  assert.match(place.body, /live in beta/);
+  assert.match(brand.subject, /First Institutional Round/);
+  assert.match(brand.body, /target runway of 18 months/);
+  assert.match(brand.body, /AI-native marketing partner powered by Julian OS/);
+  assert.match(place.subject, /First Institutional Round/);
+  assert.match(place.body, /AI engine for on-demand location intelligence/);
 });

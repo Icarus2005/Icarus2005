@@ -151,6 +151,7 @@ export const ACQUISITION_PATHS: Record<string, string> = {
 // moves through the same PlacePulse stage list as a Commercial one.
 export const OPPORTUNITY_TYPES: Record<string, string> = {
   COMMERCIAL: "Commercial",
+  STRATEGIC_ACQUISITION: "Strategic Acquisition",
   STRATEGIC_PARTNERSHIP: "Strategic Partnership",
   DATA_API_PARTNERSHIP: "Data / API Partnership",
   REFERRAL_ECOSYSTEM: "Referral / Ecosystem",
@@ -159,6 +160,7 @@ export const OPPORTUNITY_TYPES: Record<string, string> = {
 
 export const OPPORTUNITY_TYPE_COLORS: Record<string, string> = {
   COMMERCIAL: "bg-blue-100 text-blue-700",
+  STRATEGIC_ACQUISITION: "bg-amber-100 text-amber-800",
   STRATEGIC_PARTNERSHIP: "bg-violet-100 text-violet-700",
   DATA_API_PARTNERSHIP: "bg-indigo-100 text-indigo-700",
   REFERRAL_ECOSYSTEM: "bg-teal-100 text-teal-700",

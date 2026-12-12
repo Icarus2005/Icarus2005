@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { isProductKey } from "@/lib/products";
-import { COUNTRIES } from "@/lib/constants";
+import { COUNTRIES, OPPORTUNITY_TYPES } from "@/lib/constants";
 import { getPipelines } from "@/lib/catalog";
 import { resolveUseCase } from "@/lib/leadImport";
 import { detectHeaderMismatch } from "@/lib/importSchemas";
@@ -25,7 +25,7 @@ export async function POST(req: NextRequest) {
   const accountMap = new Map(accounts.map((a) => [a.name.toLowerCase().trim(), a.id]));
   const teamMap = new Map(team.map((m) => [m.email.toLowerCase(), m.id]));
 
-  const results = { created: 0, skipped: 0, errors: [] as string[], warnings: [] as string[] };
+  const results = { created: 0, skipped: 0, duplicates: 0, errors: [] as string[], warnings: [] as string[] };
 
   for (const row of rows) {
     const name = row.name?.trim();
@@ -91,13 +91,27 @@ export async function POST(req: NextRequest) {
 
     const { useCase, warning: useCaseWarning } = resolveUseCase(row.useCase, `Deal "${name}"`);
     if (useCaseWarning) results.warnings.push(useCaseWarning);
+    const type = row.type?.trim().toUpperCase() || null;
+    if (type && !Object.hasOwn(OPPORTUNITY_TYPES, type)) {
+      results.errors.push(`Deal "${name}" skipped: unknown opportunity type "${type}".`);
+      results.skipped++;
+      continue;
+    }
 
     try {
-      await prisma.opportunity.create({
-        data: {
+      const created = await prisma.$transaction(async tx => {
+        const identity = JSON.stringify([accountId, product, name.toLowerCase()]);
+        await tx.$queryRaw`SELECT 1::integer AS locked FROM pg_advisory_xact_lock(hashtextextended(${identity}, 0))`;
+        const existing = await tx.opportunity.findFirst({
+          where: { accountId, product, name: { equals: name, mode: "insensitive" } },
+          select: { id: true },
+        });
+        if (existing) return false;
+        await tx.opportunity.create({ data: {
           name,
           accountId,
           product,
+          type,
           pipelineId: pipeline.id,
           stageId: stage.id,
           stage: stage.key,
@@ -115,9 +129,15 @@ export async function POST(req: NextRequest) {
           closedAt: stage.isWon || stage.isLost ? new Date() : null,
           forecastCategory: stage.isWon || stage.isLost ? "CLOSED" : "PIPELINE",
           notes: row.notes?.trim() || null,
-        },
+        } });
+        return true;
       });
-      results.created++;
+      if (created) results.created++;
+      else {
+        results.duplicates++;
+        results.skipped++;
+        results.warnings.push(`Deal "${name}" already exists for this account and product. Review the existing opportunity before updating it.`);
+      }
     } catch {
       results.errors.push(`Failed to create deal "${name}"`);
       results.skipped++;

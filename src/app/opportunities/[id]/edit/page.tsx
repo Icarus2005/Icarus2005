@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
-import { COUNTRIES, USE_CASES, parseMarkets } from "@/lib/constants";
+import { COUNTRIES, OPPORTUNITY_TYPES, USE_CASES, parseMarkets } from "@/lib/constants";
 import { FORECAST_CATEGORIES, HEALTH_STATUSES, productLabel } from "@/lib/products";
 import OwnerSelect from "@/components/OwnerSelect";
 import ProductBadge from "@/components/ProductBadge";
@@ -58,6 +58,7 @@ export default function EditOpportunityPage() {
     if (body.value) body.value = Number(body.value);
     if (body.probability) body.probability = Number(body.probability);
     body.ownerId = data.ownerId || null;
+    body.type = data.type || null;
     body.markets = Array.from(markets);
     for (const k of ["nextAction", "notes", "nextActionDate", "expectedCloseDate", "useCase"]) {
       if (data[k] === "") body[k] = null;
@@ -212,6 +213,12 @@ export default function EditOpportunityPage() {
           </datalist>
         </div>
 
+        <label className="block text-sm font-medium">Opportunity classification
+          <select name="type" className="input mt-1" defaultValue={String(opp.type ?? "")}>
+            <option value="">Unclassified</option>
+            {Object.entries(OPPORTUNITY_TYPES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+        </label>
         <div>
           <label className="label" htmlFor="oe-close">Expected Close Date</label>
           <input id="oe-close" name="expectedCloseDate" type="date" defaultValue={closeDate} className="input" />

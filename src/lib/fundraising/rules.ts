@@ -2,18 +2,30 @@ export const ROUND_KEY = "brandsprk-preseed-2026";
 export const TARGET_USD = 750_000;
 export const ROUND_KEYS = ["brandsprk-preseed-2026", "placepulse-preseed-2026"] as const;
 export type RoundKey = typeof ROUND_KEYS[number];
-export const FUNDRAISING_ROUNDS: Record<RoundKey, { label: string; product: "BRANDSPRK" | "PLACEPULSE"; targetUsd: number; briefingUrl: string; description: string }> = {
+export const FUNDRAISING_ROUNDS: Record<RoundKey, {
+  label: string; product: "BRANDSPRK" | "PLACEPULSE"; targetUsd: number; briefingUrl: string;
+  description: string; positioning: string; runwayMonths?: number; companyStatus?: string; presentationVersion?: string;
+}> = {
   "brandsprk-preseed-2026": {
     label: "BrandSprk", product: "BRANDSPRK", targetUsd: TARGET_USD,
     briefingUrl: "https://www.brandsprk.io/invest",
-    description: "Agentic marketing intelligence platform orchestrated by Julian OS",
+    description: "AI-native marketing partner powered by Julian OS",
+    positioning: "First Institutional Round", runwayMonths: 18,
+    companyStatus: "Bootstrapped, entering commercialization", presentationVersion: "V08",
   },
   "placepulse-preseed-2026": {
     label: "PlacePulse", product: "PLACEPULSE", targetUsd: 1_500_000,
     briefingUrl: "https://www.placepulse.io/invest",
-    description: "Evidence-governed location decision intelligence",
+    description: "AI engine for on-demand location intelligence",
+    positioning: "First Institutional Round",
   },
 };
+export function roundAsk(key: RoundKey) {
+  const round = FUNDRAISING_ROUNDS[key];
+  const amount = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(round.targetUsd);
+  const runway = round.runwayMonths ? ` with a target runway of ${round.runwayMonths} months` : "";
+  return `We're raising ${amount} in our ${round.positioning}${runway}.`;
+}
 export function parseRoundKey(value: unknown): RoundKey {
   return choice(value, ROUND_KEYS, "fundraising round");
 }

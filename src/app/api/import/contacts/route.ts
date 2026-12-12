@@ -1,68 +1,51 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { planContactImport } from "@/lib/contactImport";
 import { detectHeaderMismatch } from "@/lib/importSchemas";
 
-// Expected CSV columns:
-// firstName, lastName, accountName, email, phone, title, role
-//
-// Deduplication: contacts are matched by email before any create — both
-// against existing contacts and against earlier rows in the same file. A
-// match is never silently dropped: it is reported as a clear
-// "skipped-duplicate" warning naming the existing contact, and no duplicate
-// person is created. Rows without an email cannot be deduplicated and are
-// always created. See src/lib/contactImport.ts for the (unit-tested)
-// decision logic.
-export async function POST(req: NextRequest) {
-  const rows: Record<string, string>[] = await req.json();
-
-  const mismatch = detectHeaderMismatch("contacts", rows.length > 0 ? Object.keys(rows[0]) : []);
-  if (mismatch) {
-    return NextResponse.json({ created: 0, skipped: rows.length, duplicates: 0, errors: [mismatch], warnings: [] }, { status: 400 });
-  }
-
-  const [accounts, existingContacts] = await Promise.all([
-    prisma.account.findMany({ select: { id: true, name: true } }),
-    prisma.contact.findMany({
-      where: { email: { not: null } },
-      select: { id: true, firstName: true, lastName: true, email: true },
-    }),
+async function prepare(tx: Prisma.TransactionClient, rows: Record<string, string>[]) {
+  const [accounts, contacts] = await Promise.all([
+    tx.account.findMany({ select: { id: true, name: true } }),
+    tx.contact.findMany({ select: { id: true, firstName: true, lastName: true, email: true, accountId: true } }),
   ]);
-  const accountMap = new Map(accounts.map((a) => [a.name.toLowerCase().trim(), a.id]));
-  const existingByEmail = new Map(
-    existingContacts.map((c) => [c.email!.toLowerCase(), { id: c.id, firstName: c.firstName, lastName: c.lastName }])
+  return planContactImport(rows,
+    new Map(accounts.map(a => [a.name.toLowerCase().trim(), a.id])),
+    new Map(contacts.flatMap(c => c.email ? [[c.email.trim().toLowerCase(), c] as const] : [])),
+    contacts,
   );
+}
 
-  const plan = planContactImport(rows, accountMap, existingByEmail);
-
-  const results = {
-    created: 0,
-    skipped: 0,
-    duplicates: 0,
-    errors: [] as string[],
-    warnings: [] as string[],
-  };
-
-  for (const item of plan) {
-    if (item.outcome === "error") {
-      results.errors.push(item.message);
-      results.skipped++;
-      continue;
-    }
-    if (item.outcome === "duplicate") {
-      results.warnings.push(item.message);
-      results.duplicates++;
-      results.skipped++;
-      continue;
-    }
-    try {
-      await prisma.contact.create({ data: item.data });
-      results.created++;
-    } catch {
-      results.errors.push(`Failed to create contact "${item.data.firstName} ${item.data.lastName}"`);
-      results.skipped++;
-    }
+export async function POST(req: NextRequest) {
+  const invalid = (message: string) => NextResponse.json({
+    created: 0, skipped: 0, duplicates: 0, errors: [message], warnings: [],
+  }, { status: 400 });
+  let input: unknown;
+  try { input = await req.json(); } catch { return invalid("Invalid contact CSV payload."); }
+  if (!Array.isArray(input) || !input.length || input.length > 500 || input.some(row =>
+    !row || typeof row !== "object" || Array.isArray(row) ||
+    Object.values(row).some(value => typeof value !== "string" || value.length > 2000))) {
+    return invalid("Upload 1 to 500 contact rows with valid text fields.");
   }
+  const mismatch = detectHeaderMismatch("contacts", Object.keys(input[0]));
+  if (mismatch) return invalid(mismatch);
 
-  return NextResponse.json(results);
+  const preview = req.nextUrl.searchParams.get("preview") === "true";
+  try {
+    const result = await prisma.$transaction(async tx => {
+      if (!preview) await tx.$queryRaw`SELECT 1::integer AS locked FROM pg_advisory_xact_lock(931024772::bigint)`;
+      const plan = await prepare(tx, input);
+      const contactRows = plan.flatMap(item => item.outcome === "create" ? [item.data] : []);
+      const errors = plan.flatMap(item => item.outcome === "error" ? [item.message] : []);
+      const warnings = plan.flatMap(item => item.outcome === "duplicate" ? [item.message] : []);
+      if (preview) return { preview: true, ready: contactRows.length, created: 0, skipped: errors.length + warnings.length, duplicates: warnings.length, errors, warnings };
+      const { count } = await tx.contact.createMany({ data: contactRows, skipDuplicates: true });
+      const concurrent = contactRows.length - count;
+      if (concurrent) warnings.push(`${concurrent} contact(s) already exist after a concurrent import.`);
+      return { created: count, skipped: input.length - count, duplicates: input.length - count - errors.length, errors, warnings };
+    }, { timeout: 15000 });
+    return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });
+  } catch {
+    return NextResponse.json({ created: 0, skipped: input.length, errors: ["Contact import could not be completed. Review and retry."], warnings: [] }, { status: 503 });
+  }
 }

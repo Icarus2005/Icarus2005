@@ -49,6 +49,7 @@ const TEMPLATES = {
       "accountName — must exactly match an account already in the CRM",
       "email — checked against existing contacts before import; a match is skipped and reported, never duplicated or silently dropped",
       "role — DECISION_MAKER | INFLUENCER | CHAMPION | BLOCKER | OTHER",
+      "sourceType and sourceDetail — optional provenance, for example EVENT and GITEX 2026",
     ],
     sample: [
       {
@@ -115,6 +116,7 @@ const TEMPLATES = {
       "ownerEmail — must match a team member email",
       "expectedCloseDate / nextActionDate — YYYY-MM-DD",
       "useCase — what this deal is about (suggested list, any value accepted)",
+      "type — optional opportunity classification, for example COMMERCIAL or STRATEGIC_ACQUISITION",
       "Unknown product values are imported as UNASSIGNED with a warning — nothing is dropped silently.",
     ],
     sample: [
@@ -183,7 +185,7 @@ function Importer({ tab }: { tab: TabKey }) {
   const [fileName, setFileName] = useState("");
   const [warnings, setWarnings] = useState<string[]>([]);
   const [importing, setImporting] = useState(false);
-  const [result, setResult] = useState<{ created: number; skipped: number; duplicates?: number; errors: string[]; warnings?: string[] } | null>(null);
+  const [result, setResult] = useState<{ created: number; skipped: number; duplicates?: number; errors: string[]; warnings?: string[]; preview?: boolean; ready?: number } | null>(null);
   const [parseError, setParseError] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -221,25 +223,25 @@ function Importer({ tab }: { tab: TabKey }) {
     });
   }
 
-  async function handleImport() {
+  async function handleImport(preview = false) {
     if (rows.length === 0) return;
     setImporting(true);
     setResult(null);
     try {
-      const res = await fetch(template.endpoint, {
+      const res = await fetch(preview ? `${template.endpoint}?preview=true` : template.endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(rows),
       });
       setResult(await res.json());
+      if (preview || !res.ok) return;
       setRows([]);
       setFileName("");
       setWarnings([]);
       if (fileRef.current) fileRef.current.value = "";
     } catch {
       setResult({ created: 0, skipped: rows.length, errors: ["Network error."] });
-    }
-    setImporting(false);
+    } finally { setImporting(false); }
   }
 
   const previewRows = rows.slice(0, 5);
@@ -266,7 +268,7 @@ function Importer({ tab }: { tab: TabKey }) {
         <div className="card p-6">
           <h2 className="text-sm font-semibold text-gray-700 mb-3">Upload CSV</h2>
           <label className="block border-2 border-dashed border-gray-200 rounded-xl p-8 text-center cursor-pointer hover:border-brand-400 transition-colors">
-            <input ref={fileRef} type="file" accept=".csv" className="hidden" onChange={handleFile} />
+            <input ref={fileRef} type="file" accept=".csv" className="hidden" disabled={importing} onChange={handleFile} />
             {fileName ? (
               <div>
                 <p className="text-sm font-medium text-brand-600">{fileName}</p>
@@ -334,8 +336,8 @@ function Importer({ tab }: { tab: TabKey }) {
         )}
 
         {rows.length > 0 && (
-          <button onClick={handleImport} disabled={importing} className="btn-primary w-full justify-center py-3">
-            {importing ? "Importing…" : `Import ${rows.length} ${template.label}`}
+          <button onClick={() => void handleImport(tab === "contacts" && !result?.preview)} disabled={importing || result?.ready === 0} className="btn-primary w-full justify-center py-3">
+            {importing ? "Checking…" : tab === "contacts" && !result?.preview ? "Check for existing contacts" : `Import ${result?.ready ?? rows.length} ${template.label}`}
           </button>
         )}
 
@@ -343,8 +345,8 @@ function Importer({ tab }: { tab: TabKey }) {
           <div className={`card p-5 border-l-4 ${result.created > 0 ? "border-green-500" : "border-yellow-500"}`}>
             <div className="flex gap-6 mb-3">
               <div>
-                <p className="text-xs text-gray-500">Imported</p>
-                <p className="text-2xl font-bold text-green-600">{result.created}</p>
+                <p className="text-xs text-gray-500">{result.preview ? "Ready to import" : "Imported"}</p>
+                <p className="text-2xl font-bold text-green-600">{result.ready ?? result.created}</p>
               </div>
               <div>
                 <p className="text-xs text-gray-500">Skipped</p>
@@ -421,7 +423,7 @@ export default function ImportPage() {
         ))}
       </div>
 
-      <Importer tab={tab} />
+      <Importer key={tab} tab={tab} />
     </div>
   );
 }

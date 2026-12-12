@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import InvestorBatchReview from "./InvestorBatchReview";
+import DraftCorrections from "./DraftCorrections";
+import InvestorHistory from "./InvestorHistory";
 import { Draft, ImportRow, PRIORITIES, ROUND_KEY, ROUND_KEYS, FUNDRAISING_ROUNDS, RoundKey, SEND_KINDS, STATUSES } from "@/lib/fundraising/rules";
 
 import { betaIntroduction, defaultOutreachStep, newZohoSendBlock } from "@/lib/fundraising/outreachFocus";
@@ -32,7 +34,8 @@ export default function FundraisingPage() {
   const [crossVentureContactEmails, setCrossVentureContactEmails] = useState<string[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [configured, setConfigured] = useState(false);
-  const target = FUNDRAISING_ROUNDS[roundKey].targetUsd;
+  const round = FUNDRAISING_ROUNDS[roundKey];
+  const target = round.targetUsd;
   const activeRound = useRef<RoundKey>(ROUND_KEY);
   const requestVersion = useRef(0);
   const [notice, setNotice] = useState("");
@@ -43,6 +46,13 @@ export default function FundraisingPage() {
   const [rows, setRows] = useState<ImportRow[] | null>(null);
   const [preview, setPreview] = useState<(ImportRow & { operation: string })[] | null>(null);
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const key = ROUND_KEYS.find(value => value === params.get("roundKey"));
+    if (key) { activeRound.current = key; setRoundKey(key); }
+    const route = params.get("route");
+    if (route) { setSelected(route); setQueueOnly(false); }
+  }, []);
   const reload = useCallback(async () => {
     if (activeRound.current !== roundKey) return;
     const version = ++requestVersion.current;
@@ -58,7 +68,7 @@ export default function FundraisingPage() {
   const todayDubai = dubaiDay(new Date());
   const openFollowups = (p: Prospect) => p.tasks.filter(t => t.id === `fundraise_${p.id}_1` || t.id === `fundraise_${p.id}_2`);
   const due = (p: Prospect) => openFollowups(p).some(t => t.dueDate && dubaiDay(t.dueDate) <= todayDubai);
-  const actionable = (p: Prospect) => p.priority !== "Hold" && !["PAUSED", "REJECTED", "HOLD", "COMMITTED"].includes(p.status) && (due(p) || ["NOT_STARTED", "SUBMITTED_PREVIOUSLY", "NEEDS_QUALIFICATION"].includes(p.status));
+  const actionable = (p: Prospect) => p.priority !== "Hold" && !["PAUSED", "REJECTED", "HOLD", "COMMITTED"].includes(p.status) && (due(p) || ["NOT_STARTED", "SUBMITTED_PREVIOUSLY", "NEEDS_QUALIFICATION", "REPLIED"].includes(p.status));
   // Put overdue follow-ups first, followed by the active Now/Qualify queue.
   // Sorting changes presentation only; it never changes saved investor priorities or statuses.
   const list = prospects.filter(p => p.name.toLowerCase().includes(search.toLowerCase()) && (!priority || p.priority === priority) && (!queueOnly || actionable(p)))
@@ -116,7 +126,7 @@ export default function FundraisingPage() {
   }
   return <div className="space-y-5 p-4 md:p-8">
     <div className="flex flex-wrap items-start justify-between gap-3">
-      <div><h1 className="text-2xl font-semibold">Investor fundraising</h1><p className="text-sm text-gray-600">Separate pre-seed pipelines. Beta-stage ventures; no investment results inferred.</p></div>
+      <div><h1 className="text-2xl font-semibold">Investor fundraising</h1></div>
       <div className="flex flex-wrap gap-3"><Link className="text-sm text-brand-700 underline" href="/automation/kernel">Kernel browser pilot</Link><Link className="text-sm text-brand-700 underline" href={`/tasks?product=${FUNDRAISING_ROUNDS[roundKey].product}`}>Shared CRM tasks</Link></div>
     </div>
     <div className="flex flex-wrap gap-2" role="group" aria-label="Choose venture fundraising round">
@@ -127,7 +137,9 @@ export default function FundraisingPage() {
       }}>{FUNDRAISING_ROUNDS[key].label} · {usd(FUNDRAISING_ROUNDS[key].targetUsd)}</button>)}
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-      <p className="text-gray-600">{FUNDRAISING_ROUNDS[roundKey].description}. Fundraising target; valuation terms are subject to agreement.</p>
+      <p className="font-medium">{round.positioning}{round.runwayMonths && ` · ${round.runwayMonths}-month target runway`}</p>
+      <p className="text-gray-600">{round.description}. {round.companyStatus && `${round.companyStatus}.`}</p>
+      {round.presentationVersion && <p className="text-sm text-gray-600">Latest investor presentation {round.presentationVersion}. Verify outbound approval before sharing.</p>}
       <a className="text-brand-700 underline" target="_blank" rel="noopener noreferrer" href={FUNDRAISING_ROUNDS[roundKey].briefingUrl}>Open {FUNDRAISING_ROUNDS[roundKey].label} investor briefing</a>
     </div>
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -157,6 +169,9 @@ export default function FundraisingPage() {
     </details>
     {notice && <p role="status" className="rounded border border-green-200 bg-green-50 p-3 text-sm text-green-800">{notice}</p>}
     {error && <p role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</p>}
+    {roundKey === ROUND_KEY && <DraftCorrections busy={busy} setBusy={setBusy} reload={reload} />}
+    <InvestorHistory key={`history-${roundKey}`} roundKey={roundKey} routes={prospects} busy={busy} setBusy={setBusy}
+      onSaved={async id => { setQueueOnly(false); setSearch(""); setPriority(""); setSelected(id); await reload(); }} />
     <details className="rounded-lg border bg-white p-4" open={!prospects.length}>
       <summary className="cursor-pointer font-medium">Import private funding tracker</summary>
       <p className="my-2 text-sm text-gray-600">Importing into <strong>{FUNDRAISING_ROUNDS[roundKey].label}</strong> only. Verify every route belongs to this venture before import. PlacePulse JSON must declare its roundKey. Existing source IDs are skipped; imports never create sends, commitments or follow-ups.</p>
@@ -185,7 +200,7 @@ export default function FundraisingPage() {
 function ProspectDetail({ prospect: p, configured, reload, briefingUrl, crossVentureContacted, onNotice, nextInvestor }: { prospect: Prospect; configured: boolean; reload: () => Promise<void>; briefingUrl: string; crossVentureContacted: boolean; onNotice: (text: string) => void; nextInvestor?: () => void }) {
   const [form, setForm] = useState(p);
   const [draftIndex, setDraftIndex] = useState(0);
-  const [subject, setSubject] = useState(p.drafts[0]?.subject ?? `${FUNDRAISING_ROUNDS[p.roundKey].label} pre-seed`);
+  const [subject, setSubject] = useState(p.drafts[0]?.subject ?? betaIntroduction(p.roundKey).subject);
   const [body, setBody] = useState(p.drafts[0]?.body ?? "");
   const [kind, setKind] = useState<string>(defaultOutreachStep(p));
   const [channel, setChannel] = useState("EMAIL");
@@ -215,7 +230,7 @@ function ProspectDetail({ prospect: p, configured, reload, briefingUrl, crossVen
     setBusy(true); setMessage("");
     try {
       await api({ ...extra, action, id: p.id });
-      const result = action === "SAVE" ? "Changes saved" : action === "SEND" ? "Send confirmed" : "Event recorded";
+      const result = action === "SAVE" ? "Changes saved" : action === "SEND" ? "Send confirmed. See the follow-up tasks for the next dates." : "Event recorded";
       setMessage(result + ".");
       onNotice(`${p.name}: ${result}.`);
       setKey(crypto.randomUUID()); resetApproval(); await reload();
@@ -225,14 +240,14 @@ function ProspectDetail({ prospect: p, configured, reload, briefingUrl, crossVen
   }
   function save() {
     const drafts: Draft[] = form.drafts.length ? form.drafts.map((d,i) => i === draftIndex ? { ...d, subject, body } : d) : body.trim() ? [{ id: "MANUAL", subject, body, channel, condition: "Review before sending." }] : [];
-    void run("SAVE", { ...form, drafts, committedUsd: Number(form.committedUsd), receivedUsd: Number(form.receivedUsd) });
+    void run("SAVE", { ...form, expectedUpdatedAt: p.updatedAt, drafts, committedUsd: Number(form.committedUsd), receivedUsd: Number(form.receivedUsd) });
   }
   const eventAt = () => new Date(`${at}:00+04:00`).toISOString();
   const condition = form.drafts[draftIndex]?.condition || "Check the relationship and message before sending.";
   const routeChangesPending = form.contactId !== p.contactId || form.status !== p.status || form.priority !== p.priority;
   const sendBlock = newZohoSendBlock(p, { configured, recipient: p.contact?.email, crossVentureContacted, kind, condition, routeChangesPending });
   const completeDraft = !!subject.trim() && !!body.trim();
-  const dirty = JSON.stringify(form) !== JSON.stringify(p) || subject !== (p.drafts[draftIndex]?.subject ?? `${FUNDRAISING_ROUNDS[p.roundKey].label} pre-seed`) || body !== (p.drafts[draftIndex]?.body ?? "");
+  const dirty = JSON.stringify(form) !== JSON.stringify(p) || subject !== (p.drafts[draftIndex]?.subject ?? betaIntroduction(p.roundKey).subject) || body !== (p.drafts[draftIndex]?.body ?? "");
   const manualBlocked = busy || !!p.dispatches.length || routeChangesPending || !completeDraft;
   function copyFor(destination: "LINKEDIN" | "EMAIL") {
     void navigator.clipboard.writeText(body).then(() => {
@@ -267,7 +282,7 @@ function ProspectDetail({ prospect: p, configured, reload, briefingUrl, crossVen
       <label className="mt-2 block text-sm">Message<textarea className={inputClass} rows={9} value={body} onChange={e => {setBody(e.target.value);resetApproval();}} /></label>
       <p className="text-xs text-gray-500">{body.length} characters. For LinkedIn, use the limit shown in your connection box.</p>
       <div className="mt-3 flex flex-wrap gap-3">
-        {kind === "INITIAL" && <button type="button" className="rounded border px-3 py-2 text-sm" disabled={busy} onClick={useBetaDraft}>Use beta introduction</button>}
+        {kind === "INITIAL" && <button type="button" className="rounded border px-3 py-2 text-sm" disabled={busy} onClick={useBetaDraft}>Use current introduction</button>}
         <button type="button" className="rounded border border-brand-600 px-3 py-2 text-sm text-brand-700" onClick={() => { if (!body.includes(briefingUrl)) setBody(text => `${text.trim()}\n\nInvestor briefing: ${briefingUrl}`); resetApproval(); }}>Insert correct investor briefing</button>
         <button className={buttonClass} disabled={busy || !subject.trim() || !body.trim()} onClick={save}>Save route and draft</button><button type="button" className="rounded border px-3 py-2 text-sm font-medium" disabled={busy || !completeDraft} onClick={() => copyFor("LINKEDIN")}>Copy for LinkedIn</button><button type="button" className="rounded border px-3 py-2 text-sm" disabled={busy || !completeDraft} onClick={() => copyFor("EMAIL")}>Copy for email</button></div>
     </div>
@@ -278,7 +293,7 @@ function ProspectDetail({ prospect: p, configured, reload, briefingUrl, crossVen
       <label className="block text-sm"><input type="checkbox" checked={conditions} onChange={e => {setConditions(e.target.checked);setApproved(false);setSentConfirmed(false);}} /> I checked the recipient, sending condition and existing conversation.</label>
       {sendBlock ? <p className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{sendBlock}</p> : <>
         <label className="block text-sm"><input type="checkbox" checked={approved} onChange={e => setApproved(e.target.checked)} /> I approve this exact recipient, subject and message for sending now.</label>
-        <button className={buttonClass} disabled={busy || !approved || !conditions || !completeDraft} onClick={() => run("SEND", { key, kind, subject, body, to: p.contact?.email, approved, conditionsConfirmed: conditions })}>{busy ? "Working…" : "Approve and send via Zoho"}</button>
+        <button className={buttonClass} disabled={busy || !approved || !conditions || !completeDraft} onClick={() => run("SEND", { key, kind, subject, body, to: p.contact?.email, approved, conditionsConfirmed: conditions, expectedUpdatedAt: p.updatedAt })}>{busy ? "Working…" : "Approve and send via Zoho"}</button>
       </>}
       <details className="rounded border p-3" open={manualOpen} onToggle={e => setManualOpen(e.currentTarget.open)}>
         <summary className="cursor-pointer font-medium text-sm">Record a message sent outside CRM</summary>

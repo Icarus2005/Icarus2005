@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getEmailProvider } from "@/lib/email/zoho";
-import { FundraisingError, importProspects, logEvent, reconcileDelivery, sendFundraisingEmail, updateProspect } from "@/lib/fundraising/service";
+import { applyBrandSprkCorrection, FundraisingError, importProspects, logEvent, previewBrandSprkCorrection, reconcileDelivery, reconcileInvestorHistory, sendFundraisingEmail, updateProspect } from "@/lib/fundraising/service";
 import { FUNDRAISING_ROUNDS, ROUND_KEY, ROUND_KEYS, parseRoundKey } from "@/lib/fundraising/rules";
 
 export const dynamic = "force-dynamic";
@@ -43,7 +43,19 @@ export async function POST(req: NextRequest) {
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error();
   } catch { return NextResponse.json({ error: "Invalid JSON object." }, { status: 400 }); }
   try {
+    if (body.action === "DRAFT_CORRECTION_PREVIEW" || body.action === "DRAFT_CORRECTION_APPLY") {
+      if (body.roundKey !== ROUND_KEY) throw new FundraisingError("Select the BrandSprk round.");
+      if (body.action === "DRAFT_CORRECTION_PREVIEW") {
+        return NextResponse.json(await previewBrandSprkCorrection(), { headers: { "Cache-Control": "no-store" } });
+      }
+      if (body.reviewed !== true) throw new FundraisingError("Review the proposed changes first.");
+      return NextResponse.json(await applyBrandSprkCorrection(body.rows));
+    }
     if (body.action === "IMPORT_PREVIEW") return NextResponse.json({ rows: await importProspects(body.rows, true, parseRoundKey(body.roundKey ?? ROUND_KEY)) });
+    if (body.action === "RECORD_VERIFIED_HISTORY") {
+      if (body.reviewed !== true) throw new FundraisingError("Verify the venture, investor, date and source before recording.");
+      return NextResponse.json(await reconcileInvestorHistory(body));
+    }
     if (body.action === "IMPORT") {
       if (body.reviewed !== true) throw new FundraisingError("Review the import preview first.");
       return NextResponse.json(await importProspects(body.rows, false, parseRoundKey(body.roundKey ?? ROUND_KEY)));

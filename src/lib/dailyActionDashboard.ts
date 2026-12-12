@@ -489,7 +489,7 @@ export async function getDailyActionDashboard(product = "", now = new Date()) {
       },
     }),
     prisma.opportunity.findMany({
-      where: oppProductWhere(product),
+      where: { AND: [oppProductWhere(product), { OR: [{ type: null }, { type: { not: "STRATEGIC_ACQUISITION" } }] }] },
       select: {
         id: true, name: true, product: true, stage: true, healthStatus: true, value: true,
         probability: true, forecastCategory: true, nextAction: true, nextActionDate: true,

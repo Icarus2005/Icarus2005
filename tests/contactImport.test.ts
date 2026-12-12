@@ -40,7 +40,7 @@ describe("planContactImport — duplicate email handling", () => {
     assert.match((plan[1] as { message: string }).message, /duplicated within this file/);
   });
 
-  test("rows without an email cannot be deduplicated and are always created", () => {
+  test("matches repeated names at the same account when email is missing", () => {
     const plan = planContactImport(
       [
         { firstName: "A", lastName: "B", accountName: "Emaar Malls", email: "" },
@@ -50,7 +50,7 @@ describe("planContactImport — duplicate email handling", () => {
       new Map()
     );
     assert.equal(plan[0].outcome, "create");
-    assert.equal(plan[1].outcome, "create");
+    assert.equal(plan[1].outcome, "duplicate");
   });
 
   test("never silently drops a row — missing account is a reported error, not a silent skip", () => {

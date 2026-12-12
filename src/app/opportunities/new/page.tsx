@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { COUNTRIES, USE_CASES } from "@/lib/constants";
+import { COUNTRIES, OPPORTUNITY_TYPES, USE_CASES } from "@/lib/constants";
 import {
   BUSINESS_LINES,
   PRODUCTS_META,
@@ -228,6 +228,12 @@ function NewOpportunityPageForm() {
           </datalist>
         </div>
 
+        <label className="block text-sm font-medium">Opportunity classification
+          <select name="type" className="input mt-1" defaultValue={"COMMERCIAL"}>
+            <option value="">Unclassified</option>
+            {Object.entries(OPPORTUNITY_TYPES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+        </label>
         <div>
           <label className="label" htmlFor="op-close">Expected Close Date</label>
           <input id="op-close" name="expectedCloseDate" type="date" className="input" />

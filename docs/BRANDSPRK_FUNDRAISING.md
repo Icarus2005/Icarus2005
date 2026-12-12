@@ -1,8 +1,13 @@
 # BrandSprk fundraising workflow
 
-The fundraising workspace at `/fundraising` manages two separate pre-seed rounds: BrandSprk ($300,000) and PlacePulse ($1,500,000). Select the venture tab before inspecting, importing or editing any routes. Each round has independent prospect records, capital totals, tasks and activity product labels; both reuse the existing protected CRM. Commercial validation remains early. Valuation cap, issuing entity and IP scope need confirmation before quoting terms. This document originally described BrandSprk only; existing BrandSprk imports and records remain unchanged.
+The fundraising workspace at `/fundraising` manages the BrandSprk and PlacePulse First Institutional Rounds. The [CRM round definitions](../src/lib/fundraising/rules.ts) are the source for current targets, runway and positioning. Select the venture before inspecting or editing routes. Each round has its own prospect records, capital totals and activity labels. Verify the valuation cap, issuing entity and IP scope before quoting terms.
 
 ## Operation
+
+1. Open **Correct outdated BrandSprk drafts**, find candidates and compare the current and proposed wording. Select only reviewed drafts. If a route changed since the preview, rerun the search and review it again.
+2. For past events, open **Reconcile verified investor history**. Match the venture and contact against the original message or application acknowledgement. Use the same source reference on retry. Create a separate route for a distinct warm inbound contact.
+3. Select an investor, review the draft and verify the saved recipient before approving an initial Zoho send. A confirmed send records the activity and schedules Dubai business-day follow-ups. For an existing conversation, reply from the original Zoho thread and record the verified event in CRM.
+4. Check the current BrandSprk presentation version in CRM. Verify outbound approval and the exact private file before sharing it.
 
 BrandSprk investor briefing: https://www.brandsprk.io/invest
 PlacePulse investor briefing: https://www.placepulse.io/invest

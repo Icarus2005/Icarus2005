@@ -5,7 +5,7 @@
 
 export type ContactImportRow = Record<string, string>;
 
-export type ExistingContact = { id: string; firstName: string; lastName: string };
+export type ExistingContact = { id: string; firstName: string; lastName: string; accountId?: string; email?: string | null };
 
 export type ContactCreateData = {
   firstName: string;
@@ -15,6 +15,8 @@ export type ContactCreateData = {
   phone: string | null;
   title: string | null;
   role: string | null;
+  sourceType: string | null;
+  sourceDetail: string | null;
 };
 
 export type ContactPlanItem =
@@ -31,10 +33,13 @@ export type ContactPlanItem =
 export function planContactImport(
   rows: ContactImportRow[],
   accountMap: Map<string, string>, // lower-cased account name -> account id
-  existingByEmail: Map<string, ExistingContact> // lower-cased email -> existing contact
+  existingByEmail: Map<string, ExistingContact>, // normalized email -> existing contact
+  existingContacts: ExistingContact[] = [],
 ): ContactPlanItem[] {
   const plan: ContactPlanItem[] = [];
   const seenInBatch = new Map<string, number>(); // lower-cased email -> row number
+  const candidates = [...existingContacts];
+  const normalizeName = (name: string) => name.trim().toLowerCase().replace(/\s+/g, " ");
 
   rows.forEach((row, i) => {
     const rowNum = i + 2; // header is row 1
@@ -64,7 +69,11 @@ export function planContactImport(
       return;
     }
 
-    const email = row.email?.trim() || null;
+    const email = row.email?.trim().toLowerCase() || null;
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      plan.push({ row: rowNum, outcome: "error", message: `Row ${rowNum} skipped: invalid email address.` });
+      return;
+    }
     if (email) {
       const key = email.toLowerCase();
       const existing = existingByEmail.get(key);
@@ -85,8 +94,14 @@ export function planContactImport(
         });
         return;
       }
-      seenInBatch.set(key, rowNum);
     }
+    if (candidates.some(c => c.accountId === accountId && (!email || !c.email) &&
+      normalizeName(c.firstName) === normalizeName(firstName) && normalizeName(c.lastName) === normalizeName(lastName))) {
+      plan.push({ row: rowNum, outcome: "duplicate", message: `Row ${rowNum} skipped: matching name and account with missing email. Review the existing contact before linking or updating it.` });
+      return;
+    }
+    if (email) seenInBatch.set(email, rowNum);
+    candidates.push({ id: "", firstName, lastName, accountId, email });
 
     plan.push({
       row: rowNum,
@@ -99,6 +114,8 @@ export function planContactImport(
         phone: row.phone?.trim() || null,
         title: row.title?.trim() || null,
         role: row.role?.trim() || null,
+        sourceType: row.sourceType?.trim().toUpperCase() || null,
+        sourceDetail: row.sourceDetail?.trim() || null,
       },
     });
   });

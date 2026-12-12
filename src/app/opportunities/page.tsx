@@ -19,6 +19,7 @@ type SearchParams = {
   ownerId?: string;
   market?: string;
   close?: string;
+  classification?: string;
 };
 
 function closePeriodRange(close: string): { lte?: Date; gte?: Date } | null {
@@ -49,6 +50,8 @@ async function getOpportunities(sp: SearchParams) {
         sp.ownerId ? { ownerId: sp.ownerId } : {},
         sp.market ? { markets: { contains: sp.market } } : {},
         range ? { expectedCloseDate: range } : {},
+        sp.classification === "acquisition" ? { type: "STRATEGIC_ACQUISITION" }
+          : { OR: [{ type: null }, { type: { not: "STRATEGIC_ACQUISITION" } }] },
       ],
     },
     include: {
@@ -68,6 +71,7 @@ export default async function OpportunitiesPage({
   const searchParams = await searchParamsPromise;
   const product = parseProductParam(searchParams.product);
   const view = searchParams.view ?? "pipeline";
+  const acquisition = searchParams.classification === "acquisition";
   const [opportunities, pipelines, owners] = await Promise.all([
     getOpportunities(searchParams),
     getPipelines(),
@@ -96,7 +100,7 @@ export default async function OpportunitiesPage({
       <div className="flex items-center justify-between mb-4 gap-4 flex-wrap">
         <div>
           <h1 className="text-2xl font-bold text-gray-900">
-            {product ? `${PRODUCTS_META[product].label} Pipeline` : "Pipeline"}
+            {acquisition ? "Strategic acquisitions" : product ? `${PRODUCTS_META[product].label} Commercial Pipeline` : "Commercial Pipeline"}
           </h1>
           <p className="text-sm text-gray-500 mt-0.5">
             {open.length} open deals · {fmtMoney(pipelineValue)} pipeline · {fmtMoney(weightedValue)} weighted
@@ -114,6 +118,11 @@ export default async function OpportunitiesPage({
       <div className="mb-3">
         <ProductSelector />
       </div>
+      <div className="mb-4 flex gap-4 text-sm">
+        <Link href={`/opportunities${qs({ classification: undefined })}`} aria-current={acquisition ? undefined : "page"} className="text-brand-700 underline">Commercial</Link>
+        <Link href={`/opportunities${qs({ classification: "acquisition" })}`} aria-current={acquisition ? "page" : undefined} className="text-brand-700 underline">Strategic acquisitions</Link>
+        <Link href="/fundraising" className="text-brand-700 underline">Fundraising</Link>
+      </div>
 
       {/* Saved views */}
       <div className="mb-4">
@@ -122,6 +131,7 @@ export default async function OpportunitiesPage({
 
       {/* Toolbar */}
       <form method="GET" className="flex gap-3 mb-6 flex-wrap items-center">
+        {acquisition && <input type="hidden" name="classification" value="acquisition" />}
         {product && <input type="hidden" name="product" value={product} />}
         {view !== "pipeline" && <input type="hidden" name="view" value={view} />}
         <label className="sr-only" htmlFor="ownerId">Owner</label>

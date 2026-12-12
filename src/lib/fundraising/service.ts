@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import type { EmailProvider } from "@/lib/email/provider";
 import { isValidEmail } from "@/lib/email/sendApprovedEmail";
 import { BATCH_LIMIT, dubaiDayStart, eligibleBatchDraft } from "./batch";
+import { correctBrandSprkDraft, hasLegacyBrandSprkAsk } from "./draftCorrection";
 import { actualDate, choice, followupDate, money, parseDrafts, parseImport, PRIORITIES, requiredText, ROUND_KEY, ROUND_KEYS, fundraisingRound, RoundKey, SEND_KINDS, SendKind, STATUSES } from "./rules";
 
 type Tx = Prisma.TransactionClient;
@@ -17,6 +18,81 @@ async function locked(tx: Tx, id: string) {
   return p;
 }
 type Prospect = Awaited<ReturnType<typeof locked>>;
+
+const correctionScope = {
+  roundKey: ROUND_KEY,
+  status: { in: ["NOT_STARTED", "NEEDS_QUALIFICATION", "CONTACTED", "REPLIED", "MEETING", "DILIGENCE"] },
+  priority: { not: "Hold" },
+} satisfies Prisma.FundraisingProspectWhereInput;
+const correctionFields = {
+  id: true, name: true, drafts: true, updatedAt: true, sourceStatus: true,
+  dispatches: { where: { state: { in: ["SENDING", "UNCERTAIN", "SENT"] } }, select: { payload: true, state: true } },
+  activities: { select: { subject: true, notes: true } },
+} satisfies Prisma.FundraisingProspectSelect;
+type CorrectionRoute = Prisma.FundraisingProspectGetPayload<{ select: typeof correctionFields }>;
+
+function draftCorrections(p: CorrectionRoute) {
+  return parseDrafts(p.drafts).flatMap(before => {
+    const after = correctBrandSprkDraft(before);
+    if (before === after) return [];
+    const recorded = p.activities.some(a => a.subject === before.subject && a.notes === before.body) ||
+      p.dispatches.some(d => {
+        const payload = d.payload;
+        return d.state !== "SENT" || (payload !== null && typeof payload === "object" && !Array.isArray(payload) &&
+          payload.subject === before.subject && payload.body === before.body);
+      });
+    const blocked = recorded || /submitted/i.test(p.sourceStatus) ||
+      /original acknowledgement thread/i.test(before.condition);
+    return [{ before, after, blocked }];
+  });
+}
+
+export async function previewBrandSprkCorrection() {
+  const routes = await prisma.fundraisingProspect.findMany({
+    where: correctionScope, select: correctionFields, orderBy: [{ name: "asc" }, { id: "asc" }],
+  });
+  return routes.flatMap(p => {
+    const changes = draftCorrections(p);
+    return changes.length ? [{ id: p.id, name: p.name, version: p.updatedAt.toISOString(), changes }] : [];
+  });
+}
+
+export async function applyBrandSprkCorrection(input: unknown) {
+  if (!Array.isArray(input) || !input.length || input.length > 50) {
+    throw new FundraisingError("Select between 1 and 50 reviewed routes.");
+  }
+  const rows = input.map(row => {
+    if (!row || typeof row !== "object" || !Array.isArray(row.draftIds) || !row.draftIds.length || row.draftIds.length > 20) {
+      throw new FundraisingError("Select the drafts to correct.");
+    }
+    const draftIds = row.draftIds.map((id: unknown) => requiredText(id, "draft ID", 80));
+    return { id: requiredText(row.id, "route ID", 100), version: requiredText(row.version, "preview version", 50), draftIds };
+  });
+  if (new Set(rows.map(row => row.id)).size !== rows.length) throw new FundraisingError("Duplicate route selection.");
+  return prisma.$transaction(async tx => {
+    let count = 0;
+    for (const row of rows.sort((a, b) => a.id.localeCompare(b.id))) {
+      await locked(tx, row.id);
+      const p = await tx.fundraisingProspect.findFirst({ where: { ...correctionScope, id: row.id }, select: correctionFields });
+      if (p?.updatedAt.toISOString() !== row.version) throw new FundraisingError("The preview is stale. Preview the drafts again.", 409);
+      const changes = new Map(draftCorrections(p).filter(d => !d.blocked).map(d => [d.before.id, d.after]));
+      if (row.draftIds.some((id: string) => !changes.has(id)) || new Set(row.draftIds).size !== row.draftIds.length) {
+        throw new FundraisingError("A selected draft is no longer eligible. Preview the drafts again.", 409);
+      }
+      const parsed = parseDrafts(p.drafts);
+      const drafts = (p.drafts as Prisma.JsonArray).map((stored, index) => {
+        const id = parsed[index].id;
+        if (!row.draftIds.includes(id)) return stored;
+        const { subject, body } = changes.get(id)!;
+        return { ...(stored as Prisma.JsonObject), subject, body };
+      });
+      parseDrafts(drafts);
+      await tx.fundraisingProspect.update({ where: { id: p.id }, data: { drafts } });
+      count += row.draftIds.length;
+    }
+    return { count };
+  });
+}
 function taskId(id: string, n: number) { return `fundraise_${id}_${n}`; }
 async function stopTasks(tx: Tx, id: string) {
   // Do not close unrelated relationship tasks, only the two system follow-ups.
@@ -28,7 +104,7 @@ async function validateSend(tx: Tx, p: Prospect, kind: SendKind) {
     return;
   }
   if (p.priority === "Hold" || ["REJECTED", "PAUSED", "HOLD", "COMMITTED"].includes(p.status)) throw new FundraisingError("This route is stopped. Review its status and priority before outreach.");
-  if (kind === "INITIAL" && p.firstSentAt) throw new FundraisingError("An initial send is already recorded.");
+  if (kind === "INITIAL" && (p.firstSentAt || p.lastReplyAt)) throw new FundraisingError("Review the existing investor conversation.");
   if (kind !== "INITIAL") {
     if (p.status !== "CONTACTED" || !p.firstSentAt || p.lastReplyAt) throw new FundraisingError("No unanswered sequence is active.");
     const n = kind === "FOLLOWUP_1" ? 1 : 2;
@@ -89,6 +165,9 @@ export async function updateProspect(id: string, input: Record<string, unknown>)
   const contactId = input.contactId ? requiredText(input.contactId, "contact ID", 100) : null;
   return prisma.$transaction(async tx => {
     const p = await locked(tx, id);
+    if (input.expectedUpdatedAt !== undefined && input.expectedUpdatedAt !== p.updatedAt.toISOString()) {
+      throw new FundraisingError("This investor record changed. Refresh it before saving.", 409);
+    }
     if (status === "CONTACTED" && p.status !== "CONTACTED") throw new FundraisingError("Use a confirmed send to start a follow-up sequence.");
     if (contactId && !await tx.contact.findUnique({ where: { id: contactId } })) throw new FundraisingError("Contact not found.", 404);
     const result = await tx.fundraisingProspect.update({ where: { id }, data: { status, priority, nextAction, notes, drafts, contactId, committedUsd, receivedUsd, capitalEvidence } });
@@ -128,6 +207,67 @@ export async function logEvent(id: string, input: Record<string, unknown>) {
   });
 }
 
+export async function reconcileInvestorHistory(input: Record<string, unknown>) {
+  const event = choice(input.event, ["WARM_INBOUND", "APPLICATION_SUBMITTED", "FOUNDER_REPLY", "REJECTION"], "verified event");
+  const roundKey = choice(input.roundKey, ROUND_KEYS, "verified venture");
+  const reference = requiredText(input.reference, "source reference", 500);
+  const evidence = requiredText(input.evidence, "evidence");
+  const at = actualDate(input.at);
+  const fingerprint = createHash("sha256").update(JSON.stringify([roundKey, event, reference.toLowerCase()])).digest("hex");
+  const key = `fundraising-history:${fingerprint}`;
+  const name = event === "WARM_INBOUND" ? requiredText(input.name, "investor and contact name", 200) : null;
+  const id = name ? `inbound_${fingerprint}` : requiredText(input.id, "route ID", 100);
+  const titles = {
+    WARM_INBOUND: "Verified inbound investor interest",
+    APPLICATION_SUBMITTED: "Verified application submission",
+    FOUNDER_REPLY: "Verified founder reply",
+    REJECTION: "Verified investor rejection",
+  };
+  const notes = `${evidence}\n\nSource: ${reference}`;
+  return prisma.$transaction(async tx => {
+    // The source reference deduplicates imports even when two people review the same event.
+    await tx.$queryRaw`SELECT 1::integer AS locked FROM pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+    const prior = await tx.activity.findUnique({ where: { idempotencyKey: key } });
+    if (prior) {
+      if (prior.fundraisingProspectId !== id || prior.notes !== notes || prior.date.getTime() !== at.getTime()) {
+        throw new FundraisingError("This source is already recorded. Review the existing event before changing it.", 409);
+      }
+      return { id, replay: true };
+    }
+    if (name) {
+      await tx.fundraisingProspect.create({ data: {
+        id, roundKey, name, routeType: "Warm inbound", priority: "Now", status: "REPLIED",
+        sourceKey: id, source: reference, sourceStatus: "Warm inbound", evidence,
+        lastReplyAt: at, nextAction: "Review the original thread and agree on a next step.", notes: "", drafts: [],
+      } });
+    }
+    const p = await locked(tx, id);
+    if (p.roundKey !== roundKey) throw new FundraisingError("The selected route belongs to another venture.", 409);
+    const pending = await tx.fundraisingDispatch.findFirst({
+      where: { prospectId: id, state: { in: ["SENDING", "UNCERTAIN"] } }, select: { id: true },
+    });
+    if (pending) throw new FundraisingError("Resolve the pending delivery before reconciling this route.", 409);
+    if (event === "APPLICATION_SUBMITTED" && await tx.activity.findFirst({
+      where: { fundraisingProspectId: id, subject: titles.APPLICATION_SUBMITTED }, select: { id: true },
+    })) throw new FundraisingError("A verified application is already recorded on this route.", 409);
+    if (event === "APPLICATION_SUBMITTED" && ["NOT_STARTED", "NEEDS_QUALIFICATION", "SUBMITTED_PREVIOUSLY"].includes(p.status)) {
+      await tx.fundraisingProspect.update({ where: { id }, data: {
+        status: "SUBMITTED_PREVIOUSLY", nextAction: "Track the existing application and use its acknowledgement thread.",
+      } });
+    }
+    if (event === "REJECTION" && p.status !== "COMMITTED" && (!p.lastReplyAt || p.lastReplyAt <= at)) {
+      await tx.fundraisingProspect.update({ where: { id }, data: { status: "REJECTED", lastReplyAt: at } });
+      await stopTasks(tx, id);
+    }
+    await tx.activity.create({ data: {
+      subject: titles[event], notes, type: "NOTE", date: at, idempotencyKey: key,
+      product: fundraisingRound(roundKey).product, fundraisingProspectId: id,
+      contactId: p.contactId, accountId: p.contact?.accountId,
+    } });
+    return { id, replay: false };
+  });
+}
+
 export async function sendFundraisingEmail(id: string, input: Record<string, unknown>, provider: EmailProvider | null) {
   if (input.approved !== true || input.conditionsConfirmed !== true) throw new FundraisingError("Review the recipient, content and draft sending conditions before approval.");
   if (!provider) throw new FundraisingError("Zoho sending is not configured.", 503);
@@ -151,7 +291,16 @@ export async function sendFundraisingEmail(id: string, input: Record<string, unk
       if (prior.state === "SENT") return { replay: true };
       throw new FundraisingError("Delivery pending or uncertain. Check Zoho Sent and reconcile; do not retry.", 409);
     }
-    if (p.sourceStatus === "Submitted previously") throw new FundraisingError("Use the original submission thread in Zoho, then record the confirmed send.");
+    if (input.expectedUpdatedAt !== undefined && input.expectedUpdatedAt !== p.updatedAt.toISOString()) {
+      throw new FundraisingError("The route changed since review. Refresh and approve the current message.", 409);
+    }
+    if (/submitted/i.test(p.sourceStatus) || p.status === "SUBMITTED_PREVIOUSLY" ||
+      (kind === "INITIAL" && await tx.activity.findFirst({ where: { fundraisingProspectId: id, subject: "Verified application submission" }, select: { id: true } }))) {
+      throw new FundraisingError("Use the original submission thread in Zoho, then record the confirmed send.");
+    }
+    if (p.roundKey === ROUND_KEY && (hasLegacyBrandSprkAsk(subject) || hasLegacyBrandSprkAsk(body))) {
+      throw new FundraisingError("Review and correct the outdated BrandSprk amount before sending.");
+    }
     if (!p.contact?.email || p.contact.email.toLowerCase() !== to) throw new FundraisingError("Recipient must match the linked CRM contact email.");
     // Serialize claim checks by recipient email even when two different venture
     // routes are sending concurrently. This must happen within the claim transaction.

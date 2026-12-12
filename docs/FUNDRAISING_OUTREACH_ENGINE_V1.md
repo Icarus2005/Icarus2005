@@ -2,6 +2,8 @@
 
 Status: implementation plan, not live sending authorization. Owner: ArqOne Labs.
 
+This dated plan retains the facts available on 24 November. For current fundraising targets, positioning and operating steps, use the [fundraising workflow](BRANDSPRK_FUNDRAISING.md) and the [CRM round definitions](../src/lib/fundraising/rules.ts).
+
 ## Goal
 
 Operate two separate, evidence-backed fundraising campaigns from ArqOne CRM:
