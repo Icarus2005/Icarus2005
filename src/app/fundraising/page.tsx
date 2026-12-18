@@ -7,6 +7,7 @@ import InvestorIntake from "./InvestorIntake";
 import { Draft, ImportRow, PRIORITIES, ROUND_KEY, ROUND_KEYS, FUNDRAISING_ROUNDS, RoundKey, SEND_KINDS, STATUSES } from "@/lib/fundraising/rules";
 
 import { betaIntroduction, defaultOutreachStep, newZohoSendBlock } from "@/lib/fundraising/outreachFocus";
+import { buildDailyActionBrief, briefFollowups, dubaiCalendarDay } from "@/lib/fundraising/dailyActionBrief";
 
 type Prospect = ImportRow & {
   id: string; roundKey: RoundKey; updatedAt: string; contactId: string | null; contact: { id: string; firstName: string; lastName: string; email: string | null } | null;
@@ -17,7 +18,6 @@ type Prospect = ImportRow & {
 };
 const usd = (n: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(n);
 const date = (v: string | null) => v ? new Date(v).toLocaleString("en-GB", { timeZone: "Asia/Dubai", dateStyle: "medium", timeStyle: "short" }) : "Not recorded";
-const dubaiDay = (v: string | Date) => new Date(new Date(v).getTime() + 4 * 3600000).toISOString().slice(0,10);
 const inputClass = "w-full rounded border border-gray-300 bg-white p-2 text-sm";
 const buttonClass = "rounded bg-brand-700 px-3 py-2 text-sm font-medium text-white disabled:opacity-40";
 async function api(body: Record<string, unknown>) {
@@ -56,23 +56,23 @@ export default function FundraisingPage() {
     setCrossVentureContactEmails(data.crossVentureContactEmails ?? []);
   }, [roundKey]);
   useEffect(() => { reload().catch(e => setError(e.message)); }, [reload]);
-  const todayDubai = dubaiDay(new Date());
-  const openFollowups = (p: Prospect) => p.tasks.filter(t => t.id === `fundraise_${p.id}_1` || t.id === `fundraise_${p.id}_2`);
-  const due = (p: Prospect) => openFollowups(p).some(t => t.dueDate && dubaiDay(t.dueDate) <= todayDubai);
-  const actionable = (p: Prospect) => p.priority !== "Hold" && !["PAUSED", "REJECTED", "HOLD", "COMMITTED"].includes(p.status) && (due(p) || ["NOT_STARTED", "SUBMITTED_PREVIOUSLY", "NEEDS_QUALIFICATION"].includes(p.status));
-  // Put overdue follow-ups first, followed by the active Now/Qualify queue.
-  // Sorting changes presentation only; it never changes saved investor priorities or statuses.
-  const list = prospects.filter(p => p.name.toLowerCase().includes(search.toLowerCase()) && (!priority || p.priority === priority) && (!queueOnly || actionable(p)))
-    .sort((a, b) => {
-      const overdueDifference = Number(due(b)) - Number(due(a));
-      if (overdueDifference) return overdueDifference;
-      const priorityDifference = PRIORITIES.indexOf(a.priority as typeof PRIORITIES[number]) - PRIORITIES.indexOf(b.priority as typeof PRIORITIES[number]);
-      if (priorityDifference) return priorityDifference;
-      return a.name.localeCompare(b.name);
-    });
+  const now = new Date();
+  const todayDubai = dubaiCalendarDay(now)!;
+  const openFollowups = briefFollowups;
+  const due = (p: Prospect) => openFollowups(p).some(t => {
+    const day = dubaiCalendarDay(t.dueDate ?? "");
+    return day !== null && day <= todayDubai;
+  });
+  const brief = buildDailyActionBrief(prospects, roundKey, crossVentureContactEmails, now);
+  const actionsById = new Map(brief.map((action, index) => [action.id, { ...action, index }]));
+  const actionable = (p: Prospect) => actionsById.has(p.id);
+  // Keep the full register available; ranking never changes the saved CRM state.
+  const list = prospects.filter(p => p.roundKey === roundKey && p.name.toLowerCase().includes(search.toLowerCase()) && (!priority || p.priority === priority) && (!queueOnly || actionable(p)))
+    .sort((a,b) => (actionsById.get(a.id)?.index ?? Number.MAX_SAFE_INTEGER) - (actionsById.get(b.id)?.index ?? Number.MAX_SAFE_INTEGER) ||
+      a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   const p = list.find(route => route.id === selected) ?? list[0];
   const nextRoute = p && list.length > 1 ? list[(list.findIndex(route => route.id === p.id) + 1) % list.length] : undefined;
-  const overdueCount = prospects.filter(due).length;
+  const overdueCount = brief.filter(a => a.dueDay !== null && a.dueDay < todayDubai).length;
   const activeCount = prospects.filter(p => p.priority !== "Hold" && !["PAUSED", "REJECTED", "HOLD", "COMMITTED"].includes(p.status)).length;
   // Route-based funnel: these counts are not unique investor counts or proven conversion rates.
   // Never infer an outreach send from SUBMITTED_PREVIOUSLY without a confirmed send timestamp.
@@ -165,7 +165,7 @@ export default function FundraisingPage() {
       {preview && <div className="mt-3 space-y-3"><div className="max-h-80 overflow-auto"><table className="w-full text-left text-sm"><thead><tr><th>ID</th><th>Route</th><th>Status</th><th>Drafts</th><th>Result</th></tr></thead><tbody>{preview.map(r => <tr key={r.sourceKey} className="border-t"><td>{r.sourceKey}</td><td>{r.name}</td><td>{r.status}</td><td>{r.drafts.length}</td><td>{r.operation}</td></tr>)}</tbody></table></div><button className={buttonClass} disabled={busy} onClick={commitImport}>Import reviewed routes</button></div>}
     </details>
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div><h2 className="text-lg font-semibold">Investor outreach</h2><p className="text-xs text-gray-600">Review the message, send or record it, then move to the next investor.</p></div>
+      <div><h2 className="text-lg font-semibold">{queueOnly ? "Daily action brief" : "Investor outreach register"}</h2><p className="text-xs text-gray-600">Ranked from saved CRM records: unresolved delivery, history, conversations, due follow-ups, draft review and qualification. Review only; no external action is approved by the brief.</p></div>
       <span className="text-sm text-gray-600">{prospects.filter(actionable).length} actions to review</span>
     </div>
     <div className="flex flex-wrap items-center gap-3">
@@ -176,9 +176,9 @@ export default function FundraisingPage() {
       <p className="text-xs text-gray-600" role="status">{list.length} shown · {activeCount} active · {overdueCount} overdue</p>
     </div>
     <InvestorIntake key={`intake-${roundKey}`} roundKey={roundKey} busy={busy} setBusy={setBusy} reload={reload} />
-    <InvestorBatchReview key={roundKey} routes={list} excludedEmails={crossVentureContactEmails} configured={configured} busy={busy} setBusy={setBusy} reload={reload} />
+    <InvestorBatchReview key={roundKey} routes={list.filter(route => actionsById.get(route.id)?.kind === "REVIEW_DRAFT")} excludedEmails={crossVentureContactEmails} configured={configured} busy={busy} setBusy={setBusy} reload={reload} />
     <div className="grid items-start gap-5 xl:grid-cols-[330px_1fr]">
-      <div className="space-y-2">{list.length ? list.map(p => <button key={p.id} onClick={() => setSelected(p.id)} className={`w-full rounded-lg border p-3 text-left ${((selected && list.some(route => route.id === selected)) ? selected === p.id : list[0]?.id === p.id) ? "border-brand-600 bg-brand-50" : "bg-white"}`}><p className="font-medium">{p.name}</p><p className="text-xs text-gray-600">{p.priority} · {p.routeType} · {p.status.replaceAll("_", " ")}</p><p className="mt-1 line-clamp-2 text-sm">{p.nextAction}</p>{due(p) && <p className="mt-1 text-xs font-semibold text-red-700">Overdue follow-up</p>}{openFollowups(p)[0] && <p className={`mt-1 text-xs ${due(p) ? "text-red-700" : "text-gray-500"}`}>Next follow-up: {date(openFollowups(p)[0].dueDate)}</p>}</button>) : <p className="text-sm text-gray-500">No routes in this view.</p>}</div>
+      <div className="space-y-2">{list.length ? list.map(p => <button key={p.id} onClick={() => setSelected(p.id)} className={`w-full rounded-lg border p-3 text-left ${((selected && list.some(route => route.id === selected)) ? selected === p.id : list[0]?.id === p.id) ? "border-brand-600 bg-brand-50" : "bg-white"}`}><p className="font-medium">{p.name}</p><p className="text-xs text-gray-600">{p.priority} · {p.routeType} · {p.status.replaceAll("_", " ")}</p>{actionsById.has(p.id) ? <><p className="mt-1 text-xs font-semibold text-brand-700">{actionsById.get(p.id)?.reason}</p><p className="mt-1 text-sm">{actionsById.get(p.id)?.next}</p></> : <p className="mt-1 line-clamp-2 text-sm">{p.nextAction}</p>}{openFollowups(p)[0] && <p className={`mt-1 text-xs ${due(p) ? "text-red-700" : "text-gray-500"}`}>Next follow-up: {date(openFollowups(p)[0].dueDate)}</p>}</button>) : <p className="text-sm text-gray-500">No routes in this view.</p>}</div>
       {p ? <fieldset disabled={busy} className="min-w-0"><ProspectDetail key={`${p.id}-${p.updatedAt}`} prospect={p} configured={configured} reload={reload} onNotice={setNotice} nextInvestor={nextRoute ? () => setSelected(nextRoute.id) : undefined} briefingUrl={FUNDRAISING_ROUNDS[roundKey].briefingUrl} crossVentureContacted={!!p.contact?.email && crossVentureContactEmails.includes(p.contact.email.toLowerCase())} /></fieldset> : <div className="rounded-lg border bg-white p-8 text-gray-500">Select a route to review the relationship, drafts and next action.</div>}
     </div>
   </div>;
@@ -257,7 +257,7 @@ function ProspectDetail({ prospect: p, configured, reload, briefingUrl, crossVen
     </div>
     {message && <p role="status" className="rounded bg-gray-100 p-3 text-sm">{message}</p>}
     <div className="rounded-lg border border-brand-100 bg-brand-50 p-3">
-      <p className="text-xs font-medium text-brand-700">Recommended next action (saved CRM record)</p>
+      <p className="text-xs font-medium text-brand-700">Saved CRM next action (verify against today’s brief)</p>
       <p className="mt-1 text-sm">{p.nextAction}</p>
       {(p.status === "SUBMITTED_PREVIOUSLY" || p.sourceStatus === "Submitted previously") && <p className="mt-2 text-xs text-gray-600">Historical submission only; no confirmed outreach timestamp. Keep that history, and verify the recipient or original thread before contacting.</p>}
     </div>
