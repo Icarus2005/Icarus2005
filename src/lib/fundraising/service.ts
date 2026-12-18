@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma";
 import type { EmailProvider } from "@/lib/email/provider";
 import { isValidEmail } from "@/lib/email/sendApprovedEmail";
 import { BATCH_LIMIT, dubaiDayStart, eligibleBatchDraft } from "./batch";
-import { actualDate, choice, followupDate, money, parseDrafts, parseImport, PRIORITIES, requiredText, ROUND_KEY, ROUND_KEYS, fundraisingRound, RoundKey, SEND_KINDS, SendKind, STATUSES } from "./rules";
+import { hasSupersededBrandSprkAsk, actualDate, choice, followupDate, money, parseDrafts, parseImport, PRIORITIES, requiredText, ROUND_KEY, ROUND_KEYS, fundraisingRound, RoundKey, SEND_KINDS, SendKind, STATUSES } from "./rules";
 
 type Tx = Prisma.TransactionClient;
 export class FundraisingError extends Error {
@@ -151,6 +151,7 @@ export async function sendFundraisingEmail(id: string, input: Record<string, unk
       if (prior.state === "SENT") return { replay: true };
       throw new FundraisingError("Delivery pending or uncertain. Check Zoho Sent and reconcile; do not retry.", 409);
     }
+    if (hasSupersededBrandSprkAsk(p.roundKey, subject, body)) throw new FundraisingError("This message contains the superseded BrandSprk fundraising amount. Review and update the saved draft before sending.", 409);
     if (p.sourceStatus === "Submitted previously") throw new FundraisingError("Use the original submission thread in Zoho, then record the confirmed send.");
     if (!p.contact?.email || p.contact.email.toLowerCase() !== to) throw new FundraisingError("Recipient must match the linked CRM contact email.");
     // Serialize claim checks by recipient email even when two different venture

@@ -35,3 +35,15 @@ test("fresh introduction template keeps venture facts and briefing links separat
   assert.match(brand.body, /live in beta/);
   assert.match(place.body, /live in beta/);
 });
+
+test("known superseded BrandSprk asks require review without rewriting historical messages", async () => {
+  const { hasSupersededBrandSprkAsk } = await import("../src/lib/fundraising/rules");
+  for (const amount of ["$300,000", "USD 300000", "$300K", "300,000 USD", "US$300,000", "USD 300 000", "$300,000.00", "$300,000.", "$300,000, subject to agreement"]) {
+    assert.equal(hasSupersededBrandSprkAsk("brandsprk-preseed-2026", "Introduction", "We are raising " + amount), true, amount);
+  }
+  for (const amount of ["$750,000", "$300,000,000", "$300,000.50", "$3000", "$300 monthly"]) {
+    assert.equal(hasSupersededBrandSprkAsk("brandsprk-preseed-2026", "Introduction", amount), false, amount);
+  }
+  assert.equal(hasSupersededBrandSprkAsk("brandsprk-preseed-2026", "$300K round", ""), true);
+  assert.equal(hasSupersededBrandSprkAsk("placepulse-preseed-2026", "", "$300,000"), false);
+});

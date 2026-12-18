@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { stageInvestorIntake } from "@/lib/fundraising/intake";
 import { prisma } from "@/lib/prisma";
 import { getEmailProvider } from "@/lib/email/zoho";
 import { FundraisingError, importProspects, logEvent, reconcileDelivery, sendFundraisingEmail, updateProspect } from "@/lib/fundraising/service";
@@ -43,6 +44,11 @@ export async function POST(req: NextRequest) {
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error();
   } catch { return NextResponse.json({ error: "Invalid JSON object." }, { status: 400 }); }
   try {
+    if (body.action === "INTAKE_PREVIEW") return NextResponse.json(await stageInvestorIntake(body.rows, parseRoundKey(body.roundKey)));
+    if (body.action === "INTAKE_COMMIT") {
+      if (body.reviewed !== true || typeof body.token !== "string") throw new FundraisingError("Review the investor intake first.");
+      return NextResponse.json(await stageInvestorIntake(body.rows, parseRoundKey(body.roundKey), body.token));
+    }
     if (body.action === "IMPORT_PREVIEW") return NextResponse.json({ rows: await importProspects(body.rows, true, parseRoundKey(body.roundKey ?? ROUND_KEY)) });
     if (body.action === "IMPORT") {
       if (body.reviewed !== true) throw new FundraisingError("Review the import preview first.");
