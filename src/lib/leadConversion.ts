@@ -125,6 +125,7 @@ async function runConversion(
       where: { id: leadId },
       include: {
         account: true,
+        placePulseIntakeReceipt: { select: { source: true } },
         primaryContact: { include: { account: true } },
         tasks: { where: { status: "OPEN" }, orderBy: { createdAt: "asc" } },
       },
@@ -156,6 +157,27 @@ async function runConversion(
         secondaryOpportunities: [],
         replay: true,
       };
+    }
+
+    if (lead.placePulseIntakeReceipt?.source === "placepulse-clara") {
+      if (lead.status !== "QUALIFIED") {
+        throw new LeadConversionError("Qualify this Clara enquiry before converting it", 409);
+      }
+      const discovery = lead.placePulseDiscovery;
+      if (!discovery || typeof discovery !== "object" || Array.isArray(discovery)) {
+        throw new LeadConversionError("Review the Clara enquiry before conversion", 409);
+      }
+      const submitting = discovery.visitorOrganisation;
+      const represented = typeof discovery.representedOrganisation === "string" ? discovery.representedOrganisation : null;
+      const indirect = ["consultancy", "intermediary", "strategic_partner"].some(role => role === discovery.relationship);
+      if (represented || indirect) {
+        const buyer = represented ?? (discovery.demoAudience === "visitor_organisation" ? submitting : null);
+        if (typeof buyer !== "string" || !lead.account || !lead.primaryContact ||
+            lead.primaryContact.accountId !== lead.account.id ||
+            lead.account.name.normalize("NFKC").trim().toLowerCase() !== buyer.normalize("NFKC").trim().toLowerCase()) {
+          throw new LeadConversionError("Link the verified buyer account and a primary contact from that account before conversion", 409);
+        }
+      }
     }
 
     if (!isProductKey(lead.primaryProduct) || lead.primaryProduct === "UNASSIGNED") {

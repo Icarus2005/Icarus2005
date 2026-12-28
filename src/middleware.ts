@@ -9,6 +9,12 @@ import { NextRequest, NextResponse } from "next/server";
  * (e.g. local dev) disables the gate entirely.
  */
 export function middleware(req: NextRequest) {
+  // This exact delivery route verifies its own scoped credential. Staff and
+  // every other method or path stay behind the existing Basic Auth gate.
+  if (req.method === "POST" && req.nextUrl.pathname === "/api/intake/placepulse") {
+    return NextResponse.next();
+  }
+
   const password = process.env.CRM_ACCESS_PASSWORD;
   if (!password) return NextResponse.next();
 
