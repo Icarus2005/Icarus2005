@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
+import { parseDemoBrief, type DemoBrief } from "./placePulseDemoBrief";
 
 const source = "placepulse-clara";
 const consentVersion = "clara-p1b-v1";
@@ -17,7 +18,8 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type Intake = {
   source: typeof source;
   eventId: string;
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
+  demoBrief?: DemoBrief;
   submittedAt: string;
   consent: { version: typeof consentVersion; at: string };
   contact: { name: string; email: string };
@@ -59,8 +61,11 @@ function isTimestamp(value: unknown): value is string {
 }
 
 export function parsePlacePulseIntake(value: unknown): Intake | null {
-  const body = record(value, intakeFields);
-  if (body?.source !== source || body.schemaVersion !== 1 ||
+  const v1 = record(value, intakeFields);
+  const v2 = record(value, [...intakeFields, "demoBrief"]);
+  const version = v1?.schemaVersion === 1 ? 1 : v2?.schemaVersion === 2 ? 2 : null;
+  const body = version === 1 ? v1 : v2;
+  if (!version || body?.source !== source ||
       typeof body.eventId !== "string" || !uuid.test(body.eventId) ||
       !isTimestamp(body.submittedAt)) return null;
 
@@ -79,11 +84,14 @@ export function parsePlacePulseIntake(value: unknown): Intake | null {
   if (body.relationship === "enterprise" && (body.representedOrganisation ||
       body.demoAudience === "represented_organisation" || body.demoAudience === "both")) return null;
 
+  const demoBrief = version === 2 ? parseDemoBrief(v2?.demoBrief) : null;
+  if (version === 2 && !demoBrief) return null;
+
   // Build in a fixed field order, so formatting and key order do not affect replay.
   return {
     source,
     eventId: body.eventId.toLowerCase(),
-    schemaVersion: 1,
+    schemaVersion: version,
     submittedAt: body.submittedAt,
     consent: { version: consentVersion, at: consent.at },
     contact: { name: contact.name, email: contact.email.toLowerCase() },
@@ -96,6 +104,7 @@ export function parsePlacePulseIntake(value: unknown): Intake | null {
     decisionObjective: body.decisionObjective,
     commercialIntent: body.commercialIntent,
     demoAudience: body.demoAudience,
+    ...(demoBrief ? { demoBrief } : {}),
   };
 }
 
@@ -143,7 +152,7 @@ function leadFromIntake(input: Intake): Prisma.LeadCreateInput {
     salesMotion: "INBOUND",
     status: "NEW",
     notes: `Clara discovery summary\n${summary}`,
-    placePulseDiscovery: discovery,
+    placePulseDiscovery: { ...discovery, ...(input.demoBrief ? { demoBrief: input.demoBrief } : {}) },
   };
 }
 
