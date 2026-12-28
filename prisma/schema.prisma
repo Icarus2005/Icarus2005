@@ -339,6 +339,8 @@ model Lead {
   nextActionDate         DateTime?
   lastActivityAt         DateTime?
   notes                  String?
+  placePulseDiscovery    Json?
+  placePulseIntakeReceipt PlacePulseIntakeReceipt?
   convertedOpportunityId String?
   // status values: NEW | CONTACTED | ENGAGED | QUALIFIED | DISQUALIFIED.
   // CONVERTED is never stored here — it's derived at read time from
@@ -364,6 +366,22 @@ model Lead {
   @@index([useCase])
   @@index([accountId])
   @@index([primaryContactId])
+}
+
+model PlacePulseIntakeReceipt {
+  id                 String   @id @db.Uuid
+  source             String
+  eventId            String   @db.Uuid
+  payloadFingerprint String
+  schemaVersion      Int
+  submittedAt        DateTime
+  consentVersion     String
+  consentedAt        DateTime
+  leadId             String?  @unique
+  lead               Lead?    @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  createdAt          DateTime @default(now())
+
+  @@unique([source, eventId])
 }
 
 model Account {
