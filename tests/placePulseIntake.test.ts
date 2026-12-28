@@ -166,6 +166,46 @@ describe("Clara CRM intake on disposable PostgreSQL", { skip: !disposable }, () 
     assert.equal(await prisma.lead.count({ where: { email } }), 2);
   });
 
+  test("attaches the immutable staff brief to a single unqualified lead", async () => {
+    const demoBrief = {
+      language: "ar",
+      capabilities: ["Shortlist fulfilment locations"],
+      films: ["Beyond the Last Mile (Arabic edition)"],
+      evidence: ["Illustrative data only"],
+      agenda: ["Walk through the buyer's decision"],
+      questions: ["What data may the team share?"],
+    };
+    const input = enquiry({ schemaVersion: 2, demoBrief, contact: {
+      name: "Synthetic Brief Owner", email: `brief-${runId}@example.invalid`,
+    } });
+    assert.equal((await POST(signed({ ...input, demoBrief: { ...demoBrief, transcript: "private" } }))).status, 400);
+    assert.equal((await POST(signed({ ...input, demoBrief: { ...demoBrief, language: "unknown" } }))).status, 400);
+    const responses = await Promise.all([
+      POST(signed(input)),
+      POST(signed({ ...input, demoBrief: Object.fromEntries(Object.entries(demoBrief).reverse()) })),
+    ]);
+    assert.deepEqual(responses.map(response => response.status), [202, 202]);
+    const [first, second] = await Promise.all(responses.map(response => response.json()));
+    assert.deepEqual(first, second);
+    assert.deepEqual(Object.keys(first).sort(), ["eventId", "receiptId", "status"]);
+    const saved = await prisma.placePulseIntakeReceipt.findUniqueOrThrow({
+      where: { id: first.receiptId }, include: { lead: true },
+    });
+    const lead = saved.lead!;
+    assert.equal(saved.schemaVersion, 2);
+    assert.equal(lead.status, "NEW");
+    assert.equal(lead.company, consultancy);
+    assert.equal(lead.score, null);
+    assert.equal(lead.convertedOpportunityId, null);
+    const discovery = lead.placePulseDiscovery as Record<string, unknown>;
+    assert.deepEqual(discovery.demoBrief, demoBrief);
+    assert.equal(discovery.representedOrganisation, buyer);
+    assert.equal(discovery.demoAudience, "both");
+    assert.doesNotMatch(lead.notes!, /Arabic edition|Walk through/);
+    assert.equal((await POST(signed({ ...input, demoBrief: { ...demoBrief, language: "en" } }))).status, 409);
+    console.log("Isolated Clara P2 brief CRM receipt:", first.receiptId, "lead:", lead.id);
+  });
+
   test("direct enterprise intake holds a regional market for review and delivers no linked records", async () => {
     const direct = enquiry({
       contact: { name: "Synthetic Enterprise", email: `clara-direct-${runId}@example.invalid` },

@@ -11,3 +11,9 @@ Each accepted event creates a new, unassigned PlacePulse lead in the NEW queue, 
 For a represented buyer, staff must qualify the lead and explicitly associate the buyer account and an authorised buyer contact as primary before converting. The submitting contact and their consultancy stay separate. The standard lead form does not yet offer account and primary-contact selection. Use the existing authenticated lead update workflow with reviewed account and contact IDs, or leave the enquiry as a lead for review. Company-name aliases and unidentified represented buyers require manual review before the guard can verify the match. Country codes `SA` and `AE` and known regional labels map to current CRM market codes, with ambiguous or regional markets held as Other alongside the original submitted wording.
 
 Run `node --import tsx --test tests/placePulseIntake.test.ts` for protocol and conversion checks. Database-backed cases run only for the local disposable CRM CI or P1B database. Deploy the additive Prisma migration through the existing CRM Netlify production build after isolated acceptance, then enable PlacePulse delivery only after verifying the receiver.
+
+## P2 draft sales brief
+
+The candidate accepts a version 2 document with one additional demoBrief field while preserving the exact version 1 shape and its fingerprint. The immutable brief is derived upstream from the published catalogue and consented discovery. It is stored in the structured discovery record and rendered in the authenticated lead detail view. Ordinary lead notes retain the existing P1B summary for established workflows.
+
+Deploy a v2-capable CRM receiver before the sender is permitted to queue v2. Disable new v2 emission first on rollback and keep the compatible receiver available until queued v2 events are reconciled. The draft does not enable live calendar mutations.

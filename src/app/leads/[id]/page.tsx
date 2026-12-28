@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
+import { demoBriefGroups, parseDemoBrief } from "@/lib/placePulseDemoBrief";
 import {
   LEAD_STATUSES, LEAD_STATUS_COLORS, LEAD_SOURCES, USE_CASES, marketLabels,
 } from "@/lib/constants";
@@ -27,6 +28,9 @@ export default async function LeadDetailPage({ params }: { params: Promise<{ id:
   const { id } = await params;
   const lead = await getLead(id);
   if (!lead) notFound();
+  const discovery = lead.placePulseDiscovery;
+  const brief = discovery && typeof discovery === "object" && !Array.isArray(discovery)
+    ? parseDemoBrief(discovery.demoBrief) : null;
 
   return (
     <div className="p-8">
@@ -148,6 +152,26 @@ export default async function LeadDetailPage({ params }: { params: Promise<{ id:
           <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Notes</p>
           <p className="text-sm text-gray-700 whitespace-pre-line">{lead.notes}</p>
         </div>
+      )}
+
+      {brief && (
+        <section className="card p-5 mb-8" aria-labelledby="placepulse-demo-brief">
+          <h2 id="placepulse-demo-brief" className="text-base font-semibold text-gray-900">Internal demonstration brief</h2>
+          <p className="mt-2 text-sm text-gray-700">Language preference: {brief.language === "ar" ? "Arabic" : brief.language === "en" ? "English" : "Unspecified"}</p>
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            {Object.entries(demoBriefGroups).map(([key, label]) => {
+              const lines = brief[key as keyof typeof demoBriefGroups];
+              return lines.length > 0 && (
+                <div key={key}>
+                  <h3 className="text-sm font-semibold text-gray-900">{label}</h3>
+                  <ul className="list-disc pl-5 text-sm text-gray-700">
+                    {lines.map(line => <li key={line}>{line}</li>)}
+                  </ul>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       <div className="mb-8">
