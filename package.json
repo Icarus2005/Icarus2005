@@ -10,7 +10,8 @@
     "db:seed": "tsx prisma/seed.ts",
     "db:studio": "prisma studio",
     "db:reset": "prisma migrate reset --force && tsx prisma/seed.ts",
-    "test": "tsx --test tests/*.test.ts"
+    "test": "npm run test:voice-governance && tsx --test tests/*.test.ts",
+    "test:voice-governance": "node --test tests/qa-budget.test.mjs tests/voice-accounting.test.mjs tests/voice-ledger.test.mjs"
   },
   "dependencies": {
     "lucide-react": "1.69.0",
