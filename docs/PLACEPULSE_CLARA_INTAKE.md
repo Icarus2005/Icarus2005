@@ -17,3 +17,9 @@ Run `node --import tsx --test tests/placePulseIntake.test.ts` for protocol and c
 The candidate accepts a version 2 document with one additional demoBrief field while preserving the exact version 1 shape and its fingerprint. The immutable brief is derived upstream from the published catalogue and consented discovery. It is stored in the structured discovery record and rendered in the authenticated lead detail view. Ordinary lead notes retain the existing P1B summary for established workflows.
 
 Deploy a v2-capable CRM receiver before the sender is permitted to queue v2. Disable new v2 emission first on rollback and keep the compatible receiver available until queued v2 events are reconciled. The draft does not enable live calendar mutations.
+
+### Private owner authorisation
+
+Run scripts/authorize-clara-zoho-calendar.ps1 to start the loopback-only setup page in an interactive desktop session. Open the URL it prints. The approved existing Self Client can be staged in the page's masked fields once, then the owner enters a fresh Calendar-only code. The local helper sends it directly to Zoho over HTTPS, checks for the owned default and isolated QA calendars, and persists the Calendar grant using Windows DPAPI. It does not read the existing Netlify credentials, change the Mail grant, or write to any calendar. The grant setup does not independently establish the authenticated organiser's email. Verify the tenant's expected calendar and organiser before live writes.
+
+The temporary listener expires in 15 minutes and closes after successful capture. No authorization credentials pass through CLI arguments or logs. The browser regression at tests/runtime/claraZohoAuthorisation.test.ts covers the private two-stage flow and origin check with synthetic inputs.

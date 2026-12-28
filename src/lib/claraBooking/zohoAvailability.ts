@@ -1,6 +1,6 @@
 import type { TimeRange } from "./availability.ts";
 
-type ZohoGrant = {
+export type ZohoGrant = {
   dataCenter: string; clientId: string; clientSecret: string; refreshToken: string; organizer: string;
 };
 
@@ -18,7 +18,7 @@ function instant(value: unknown) {
   return Number.isFinite(time) && compact(time) === value ? time : NaN;
 }
 
-export function zohoCalendarReader(grant: ZohoGrant, fetcher: typeof fetch = fetch) {
+export function createZohoCalendarRequest(grant: ZohoGrant, fetcher: typeof fetch = fetch) {
   if (!domains.includes(grant.dataCenter) || !hostEmail.test(grant.organizer) ||
       !grant.clientId || !grant.clientSecret || !grant.refreshToken) throw new Error("Zoho Calendar is unconfigured");
   const accounts = `https://accounts.zoho.${grant.dataCenter}`;
@@ -47,16 +47,28 @@ export function zohoCalendarReader(grant: ZohoGrant, fetcher: typeof fetch = fet
     return result.access_token;
   }
 
-  async function get(path: string, query: Record<string, string>) {
+  return async function calendarRequest(
+    method: "GET" | "POST" | "PUT" | "DELETE", path: string,
+    query: Record<string, string> = {}, body?: Record<string, unknown>,
+  ) {
+    if (!/^\/api\/v[12]\//.test(path) || path.includes("?") || path.includes("#")) throw new Error("Invalid Zoho request path");
     token ??= accessToken();
     return json(origin + path + "?" + new URLSearchParams(query), {
-      headers: { Authorization: "Zoho-oauthtoken " + await token, Accept: "application/json" },
+      method,
+      headers: {
+        Authorization: "Zoho-oauthtoken " + await token, Accept: "application/json",
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
     });
-  }
+  };
+}
 
+export function zohoCalendarReader(grant: ZohoGrant, fetcher: typeof fetch = fetch) {
+  const request = createZohoCalendarRequest(grant, fetcher);
   return {
     async ownedCalendars() {
-      const result = await get("/api/v2/calendars", { category: "own" });
+      const result = await request("GET", "/api/v2/calendars", { category: "own" });
       if (!Array.isArray(result.calendars)) throw new Error("Zoho Calendar returned no calendar list");
       return result.calendars.flatMap((row: {
         uid?: unknown; name?: unknown; isdefault?: unknown; privilege?: unknown; status?: unknown;
@@ -68,7 +80,7 @@ export function zohoCalendarReader(grant: ZohoGrant, fetcher: typeof fetch = fet
     async busyTimes(range: TimeRange) {
       if (!Number.isFinite(range.start) || !Number.isFinite(range.end) || range.end <= range.start ||
           range.end - range.start > 14 * 24 * 60 * 60 * 1000) throw new Error("Invalid availability window");
-      const result = await get("/api/v2/calendars/freebusy", {
+      const result = await request("GET", "/api/v2/calendars/freebusy", {
         uemail: grant.organizer, sdate: compact(range.start), edate: compact(range.end), ftype: "eventbased",
       });
       if (!Array.isArray(result.freebusy)) throw new Error("Zoho Calendar did not confirm availability");
